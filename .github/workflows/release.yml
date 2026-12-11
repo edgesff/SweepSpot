@@ -32,7 +32,9 @@ jobs:
   build:
     name: ${{ matrix.asset }}
     strategy:
-      fail-fast: true
+      # Keep building the other OSes if one fails (e.g. a hosted macOS runner fails to provision),
+      # so their artifacts are preserved and `gh run rerun --failed` only retries the failed OS.
+      fail-fast: false
       matrix:
         include:
           - os: windows-latest

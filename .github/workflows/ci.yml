@@ -13,8 +13,18 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+# Cancel older CI runs on the same branch/PR when new commits are pushed, so superseded runs do
+# not hold scarce macOS runners in the queue.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
+    # Release commits ("Release vX.Y.Z") were just checked locally by scripts/release.ps1 and
+    # immediately trigger the Release workflow across all three OSes; skipping CI avoids queuing
+    # duplicate macOS runners at the same time.
+    if: github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'Release v')
     name: ${{ matrix.os }}
     strategy:
       fail-fast: false

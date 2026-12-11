@@ -89,10 +89,41 @@ function Get-Output([string]$exe, [string[]]$argv) {
     $out
 }
 
-# Starts the Release workflow for a pushed tag, waits for it unless -NoWait, and prints the
-# download links. The workflow runs on main (it checks out the tag), so it reuses the build
-# cache of the previous release instead of compiling everything again.
-function Start-ReleaseBuild([string]$tag) {
+function Get-JobAnnotations([long]$jobId) {
+    $raw = (Get-Output gh @('api', "repos/$repo/check-runs/$jobId/annotations")) -join "`n"
+    if (-not $raw) { return @() }
+    try { return @($raw | ConvertFrom-Json) } catch { return @() }
+}
+
+function Find-LatestReleaseRun([string]$tag) {
+    $raw = (Get-Output gh @('run', 'list', '-R', $repo, '--workflow', 'release.yml', '--event', 'workflow_dispatch',
+            '--limit', '10', '--json', 'databaseId,displayTitle,status,conclusion,headSha,createdAt')) -join "`n"
+    if (-not $raw) { return $null }
+    $list = $raw | ConvertFrom-Json
+    foreach ($r in $list) {
+        if ($r.displayTitle -eq "Release $tag") { return $r }
+    }
+    return $null
+}
+
+# Waits briefly after `gh run rerun --failed` until GitHub moves the run out of 'completed',
+# so the status poller does not immediately read the previous attempt's completion state.
+function Wait-RunRestarted([long]$runId) {
+    for ($i = 0; $i -lt 12; $i++) {
+        Start-Sleep -Seconds 5
+        $raw = (Get-Output gh @('run', 'view', $runId, '-R', $repo, '--json', 'status')) -join "`n"
+        if ($raw) {
+            $state = ($raw | ConvertFrom-Json).status
+            if ($state -and $state -ne 'completed') { return $true }
+        }
+    }
+    return $false
+}
+
+# Starts (or retries) the Release workflow for a pushed tag, waits for it unless -NoWait, and
+# prints the download links. The workflow runs on main (it checks out the tag), so it reuses the
+# build cache of the previous release instead of compiling everything again.
+function Start-ReleaseBuild([string]$tag, [switch]$ReuseFailed) {
     $actionsUrl = "https://github.com/$repo/actions/workflows/release.yml"
     $releaseUrl = "https://github.com/$repo/releases/tag/$tag"
     if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
@@ -101,34 +132,66 @@ function Start-ReleaseBuild([string]$tag) {
         exit 0
     }
 
-    Write-Host "==> Starting the Release workflow for $tag" -ForegroundColor Cyan
-    $started = [DateTime]::UtcNow
-    & gh workflow run release.yml -R $repo --ref main -f "tag=$tag"
-    if ($LASTEXITCODE -ne 0) {
-        Stop-Release ("Could not start the Release workflow (is gh signed in? gh auth login). " +
-            "Start it with: scripts\release.ps1 -Republish $tag")
-    }
-
-    # The run is named "Release <tag>" (run-name in release.yml). Older runs for the same tag
-    # can exist (-Republish), so only one created after the request counts.
     $runId = $null
-    for ($i = 0; $i -lt 24 -and -not $runId; $i++) {
-        Start-Sleep -Seconds 5
-        $runs = (Get-Output gh @('run', 'list', '-R', $repo, '--workflow', 'release.yml', '--event', 'workflow_dispatch',
-                '--limit', '10', '--json', 'databaseId,displayTitle,createdAt')) -join "`n"
-        if ($runs) {
-            # Assigned first: Windows PowerShell passes a JSON array down the pipeline as one item.
-            $list = $runs | ConvertFrom-Json
-            foreach ($r in $list) {
-                $created = [DateTime]::Parse($r.createdAt).ToUniversalTime()
-                if ($r.displayTitle -eq "Release $tag" -and $created -ge $started.AddMinutes(-2)) { $runId = $r.databaseId; break }
+    if ($ReuseFailed) {
+        $existing = Find-LatestReleaseRun $tag
+        if ($existing) {
+            $existingUrl = "https://github.com/$repo/actions/runs/$($existing.databaseId)"
+            if ($existing.status -ne 'completed') {
+                Write-Host "==> Release workflow for $tag is already $($existing.status -replace '_', ' '): $existingUrl" -ForegroundColor Cyan
+                $runId = $existing.databaseId
+            } elseif ($existing.conclusion -ne 'success') {
+                $remoteMainLine = @(Get-Output git @('ls-remote', 'origin', 'refs/heads/main')) | Select-Object -First 1
+                $remoteMainSha = if ($remoteMainLine) { ($remoteMainLine -split '\s+')[0] } else { $null }
+                $sameWorkflowCommit = $remoteMainSha -and ($existing.headSha -eq $remoteMainSha)
+                $detailRaw = (Get-Output gh @('run', 'view', $existing.databaseId, '-R', $repo, '--json', 'jobs')) -join "`n"
+                $succeededJobs = if ($detailRaw) {
+                    @(($detailRaw | ConvertFrom-Json).jobs | Where-Object { $_.conclusion -eq 'success' })
+                } else { @() }
+                if ($sameWorkflowCommit -and $succeededJobs.Count -gt 0) {
+                    Write-Host "==> Rerunning only the failed job(s) of $existingUrl (reusing $($succeededJobs.Count) succeeded job(s))" -ForegroundColor Cyan
+                    & gh run rerun $existing.databaseId -R $repo --failed
+                    if ($LASTEXITCODE -eq 0) {
+                        $null = Wait-RunRestarted $existing.databaseId
+                        $runId = $existing.databaseId
+                    } else {
+                        Write-Host 'Could not rerun failed jobs; starting a fresh workflow run instead.' -ForegroundColor Yellow
+                    }
+                }
             }
         }
     }
+
     if (-not $runId) {
-        Write-Host "Started, but the run did not show up yet. Follow it at $actionsUrl" -ForegroundColor Yellow
-        exit 0
+        Write-Host "==> Starting the Release workflow for $tag" -ForegroundColor Cyan
+        $started = [DateTime]::UtcNow
+        & gh workflow run release.yml -R $repo --ref main -f "tag=$tag"
+        if ($LASTEXITCODE -ne 0) {
+            Stop-Release ("Could not start the Release workflow (is gh signed in? gh auth login). " +
+                "Start it with: scripts\release.ps1 -Republish $tag")
+        }
+
+        # The run is named "Release <tag>" (run-name in release.yml). Older runs for the same tag
+        # can exist (-Republish), so only one created after the request counts.
+        for ($i = 0; $i -lt 24 -and -not $runId; $i++) {
+            Start-Sleep -Seconds 5
+            $runs = (Get-Output gh @('run', 'list', '-R', $repo, '--workflow', 'release.yml', '--event', 'workflow_dispatch',
+                    '--limit', '10', '--json', 'databaseId,displayTitle,createdAt')) -join "`n"
+            if ($runs) {
+                # Assigned first: Windows PowerShell passes a JSON array down the pipeline as one item.
+                $list = $runs | ConvertFrom-Json
+                foreach ($r in $list) {
+                    $created = [DateTime]::Parse($r.createdAt).ToUniversalTime()
+                    if ($r.displayTitle -eq "Release $tag" -and $created -ge $started.AddMinutes(-2)) { $runId = $r.databaseId; break }
+                }
+            }
+        }
+        if (-not $runId) {
+            Write-Host "Started, but the run did not show up yet. Follow it at $actionsUrl" -ForegroundColor Yellow
+            exit 0
+        }
     }
+
     $runUrl = "https://github.com/$repo/actions/runs/$runId"
     if ($NoWait) {
         Write-Host "Started: $runUrl"
@@ -136,39 +199,78 @@ function Start-ReleaseBuild([string]$tag) {
         exit 0
     }
 
-    Write-Host "==> Waiting for the build: $runUrl" -ForegroundColor Cyan
-    $seen = @{}
-    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $maxRunnerRetries = 2
+    $runnerRetries = 0
+    $totalClock = [Diagnostics.Stopwatch]::StartNew()
+    $run = $null
+
     while ($true) {
-        $json = (Get-Output gh @('run', 'view', $runId, '-R', $repo, '--json', 'status,conclusion,jobs')) -join "`n"
-        if ($json) {
-            $run = $json | ConvertFrom-Json
-            foreach ($job in $run.jobs) {
-                $state = if ($job.status -eq 'completed') { $job.conclusion } else { $job.status -replace '_', ' ' }
-                if ($seen[$job.name] -ne $state) {
-                    $seen[$job.name] = $state
-                    Write-Host ('    {0,5}  {1,-30} {2}' -f $clock.Elapsed.ToString('mm\:ss'), $job.name, $state)
+        Write-Host "==> Waiting for the build: $runUrl" -ForegroundColor Cyan
+        $seen = @{}
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        while ($true) {
+            $json = (Get-Output gh @('run', 'view', $runId, '-R', $repo, '--json', 'status,conclusion,jobs')) -join "`n"
+            if ($json) {
+                $run = $json | ConvertFrom-Json
+                foreach ($job in $run.jobs) {
+                    $state = if ($job.status -eq 'completed') { $job.conclusion } else { $job.status -replace '_', ' ' }
+                    if ($seen[$job.name] -ne $state) {
+                        $seen[$job.name] = $state
+                        Write-Host ('    {0,5}  {1,-30} {2}' -f $clock.Elapsed.ToString('mm\:ss'), $job.name, $state)
+                    }
+                }
+                if ($run.status -eq 'completed') { break }
+            }
+            if ($clock.Elapsed.TotalMinutes -gt 60) {
+                Write-Host "Still running after an hour. Follow it at $runUrl" -ForegroundColor Yellow
+                exit 0
+            }
+            Start-Sleep -Seconds 30
+        }
+
+        if ($run.conclusion -eq 'success') { break }
+
+        $failedJobs = @($run.jobs | Where-Object { $_.status -eq 'completed' -and $_.conclusion -notin @('success', 'skipped') })
+        $allRunnerFlakes = $failedJobs.Count -gt 0
+        foreach ($fj in $failedJobs) {
+            $annotations = Get-JobAnnotations $fj.databaseId
+            foreach ($a in $annotations) {
+                if ($a.message) {
+                    $color = if ($a.annotation_level -eq 'failure') { 'Red' } else { 'Yellow' }
+                    Write-Host "    [$($fj.name)] $($a.message)" -ForegroundColor $color
                 }
             }
-            if ($run.status -eq 'completed') { break }
+            $failedSteps = @($fj.steps | Where-Object { $_.conclusion -eq 'failure' })
+            $runnerNotAcquired = @($annotations | Where-Object { $_.message -match 'was not acquired by Runner' }).Count -gt 0
+            if ($failedSteps.Count -gt 0 -or -not $runnerNotAcquired) {
+                $allRunnerFlakes = $false
+            }
         }
-        if ($clock.Elapsed.TotalMinutes -gt 60) {
-            Write-Host "Still running after an hour. Follow it at $runUrl" -ForegroundColor Yellow
-            exit 0
+
+        if ($allRunnerFlakes -and $runnerRetries -lt $maxRunnerRetries) {
+            $runnerRetries++
+            Write-Host ''
+            Write-Host "==> GitHub could not provision a hosted runner. Retrying failed job(s) in 60s (retry $runnerRetries of $maxRunnerRetries)..." -ForegroundColor Yellow
+            Start-Sleep -Seconds 60
+            & gh run rerun $runId -R $repo --failed
+            if ($LASTEXITCODE -eq 0) {
+                $null = Wait-RunRestarted $runId
+                continue
+            }
         }
-        Start-Sleep -Seconds 30
+        break
     }
 
     if ($run.conclusion -ne 'success') {
         Write-Host ''
         Write-Host "BUILD FAILED ($($run.conclusion)): $runUrl" -ForegroundColor Red
         Write-Host "The tag $tag is on GitHub, but its executables were not published. If the code is at fault,"
-        Write-Host "fix it and release a new version. Otherwise build it again: scripts\release.ps1 -Republish $tag"
+        Write-Host "fix it and release a new version. Otherwise retry it: scripts\release.ps1 -Republish $tag"
         exit 1
     }
 
     Write-Host ''
-    Write-Host "==> Released $tag in $([math]::Round($clock.Elapsed.TotalMinutes)) min: $releaseUrl" -ForegroundColor Green
+    Write-Host "==> Released $tag in $([math]::Round($totalClock.Elapsed.TotalMinutes)) min: $releaseUrl" -ForegroundColor Green
     # "latest" is the newest full release: not a pre-release, nor an older tag built again.
     $latest = (Get-Output gh @('release', 'view', '-R', $repo, '--json', 'tagName', '--jq', '.tagName')) -eq $tag
     foreach ($asset in @(Get-Output gh @('release', 'view', $tag, '-R', $repo, '--json', 'assets', '--jq', '.assets[].name'))) {
@@ -244,7 +346,7 @@ if ($Republish) {
         Write-Host "Dry run: would build $Republish again and publish its executables." -ForegroundColor Yellow
         exit 0
     }
-    Start-ReleaseBuild $Republish
+    Start-ReleaseBuild $Republish -ReuseFailed
     exit 0
 }
 
