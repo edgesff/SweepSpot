@@ -1,8 +1,14 @@
 name: CI
 
+# Checks every pushed commit: formatting, clippy and the tests, on Windows, Linux and macOS.
+# The executables are built by the Release workflow (release.yml) when a version tag is pushed,
+# so CI does not build them again. Tags are skipped: a release tag points at a commit that was
+# already checked when its branch was pushed.
 on:
   push:
+    branches: ["**"]
   pull_request:
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -29,6 +35,8 @@ jobs:
           sudo apt-get install -y libasound2-dev libfontconfig1-dev libxkbcommon-dev \
             libxkbcommon-x11-dev libxcb-shape0-dev libxcb-xfixes0-dev libwayland-dev
 
+      # Restores the compiled dependencies of the last run, so only the workspace crates are
+      # compiled (a run without it takes about 45 minutes on Windows).
       - uses: Swatinem/rust-cache@v2
 
       - name: Format
@@ -38,16 +46,9 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Test
+        env:
+          # No debug info for the workspace crates (dependencies have none already, see
+          # Cargo.toml): writing it, the .pdb files on Windows above all, is slow and CI never
+          # reads it. Set here rather than for the whole job, so the cache key stays the same.
+          CARGO_PROFILE_DEV_DEBUG: "0"
         run: cargo test --workspace
-
-      - name: Build release
-        run: cargo build --release -p sph-app
-
-      - name: Upload binary
-        uses: actions/upload-artifact@v4
-        with:
-          name: sweepspot-${{ runner.os }}
-          path: |
-            target/release/sweepspot
-            target/release/sweepspot.exe
-          if-no-files-found: error

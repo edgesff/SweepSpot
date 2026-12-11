@@ -306,7 +306,8 @@ The default MSVC toolchain needs the *Visual Studio Build Tools* (C++ workload).
 Natively with the GNU toolchain, unpack a MinGW-w64 build (e.g. WinLibs UCRT) to
 `%USERPROFILE%\mingw64` or set `MINGW_HOME`; `scripts\build.ps1` finds it and builds. The
 shared run configurations in `.run\` call it from Rider / RustRover: **Run**, **Run (demo)**,
-**Build**, **Build release** and **Clean + Run**.
+**Build**, **Build release** and **Clean + Run**. **Release** publishes a new version (see
+*Publishing a release* below).
 
 - It builds the `fast` profile (optimized, incremental, no LTO; about 10 s after a Rust edit,
   45 s after a `.slint` edit, exe in `target\fast\`). `-Release` builds the shipping thin-LTO
@@ -347,15 +348,26 @@ Xcode command-line tools.
 <details>
 <summary>Publishing a release</summary>
 
-1. Set the new version under `[workspace.package]` in `Cargo.toml` and commit it, together
-   with the updated `Cargo.lock` (release builds use `--locked`).
-2. Tag that commit and push the tag: `git tag v0.2.0`, then `git push origin v0.2.0`.
-3. The [Release workflow](.github/workflows/release.yml) builds Windows, Linux and macOS
-   binaries and publishes them with SHA-256 checksums and generated release notes. A tag with a
-   suffix (`v0.2.0-beta.1`) becomes a pre-release, which the download links above skip.
+Run **Release** in Rider, or `scripts\release.ps1`. It:
 
-The workflow refuses a tag that doesn't match the version in `Cargo.toml`. Run it by hand from
-the Actions tab to build the binaries without publishing anything.
+1. bumps the version in `Cargo.toml` and `Cargo.lock` (patch by default: 0.1.0 → 0.1.1;
+   `-Bump minor`, `-Bump major` or `-Version 1.2.3` for others),
+2. formats the code and runs clippy and the tests,
+3. commits everything as `Release v0.1.1` (uncommitted work included), tags it `v0.1.1` and
+   pushes both,
+4. waits while the [Release workflow](.github/workflows/release.yml) builds the Windows, Linux
+   and macOS executables (about 15 minutes) and publishes them with SHA-256 checksums. The
+   download links above always point at the newest release.
+
+It stops before changing anything if the checkout is not on `main`, is behind GitHub, or would
+publish your email address (git must use your GitHub no-reply address), and before committing
+if a changed file contains your email, user folder or computer name. If a check fails, the
+version is set back. `-DryRun` shows what would happen; `-SkipChecks` skips clippy and the tests;
+`-NoWait` returns after the push; `-Message '...'` adds a line to the commit.
+
+A version with a suffix (`-Version 0.2.0-beta.1`) becomes a pre-release, which the download
+links above skip. The workflow refuses a tag that doesn't match the version in `Cargo.toml`.
+Run it by hand from the Actions tab to build the executables without publishing anything.
 
 </details>
 
