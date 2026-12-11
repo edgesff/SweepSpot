@@ -355,19 +355,25 @@ Run **Release** in Rider, or `scripts\release.ps1`. It:
 2. formats the code and runs clippy and the tests,
 3. commits everything as `Release v0.1.1` (uncommitted work included), tags it `v0.1.1` and
    pushes both,
-4. waits while the [Release workflow](.github/workflows/release.yml) builds the Windows, Linux
-   and macOS executables (about 15 minutes) and publishes them with SHA-256 checksums. The
-   download links above always point at the newest release.
+4. starts the [Release workflow](.github/workflows/release.yml), which builds the Windows,
+   Linux and macOS executables and publishes them with SHA-256 checksums, and waits for it. The
+   download links above always point at the newest release. This step needs the
+   [GitHub CLI](https://cli.github.com) (`gh`), signed in.
 
 It stops before changing anything if the checkout is not on `main`, is behind GitHub, or would
 publish your email address (git must use your GitHub no-reply address), and before committing
 if a changed file contains your email, user folder or computer name. If a check fails, the
 version is set back. `-DryRun` shows what would happen; `-SkipChecks` skips clippy and the tests;
-`-NoWait` returns after the push; `-Message '...'` adds a line to the commit.
+`-NoWait` returns once the build has started; `-Message '...'` adds a line to the commit;
+`-Republish v0.1.1` builds a pushed tag again and replaces its executables (when its build
+failed for reasons outside the code).
 
 A version with a suffix (`-Version 0.2.0-beta.1`) becomes a pre-release, which the download
-links above skip. The workflow refuses a tag that doesn't match the version in `Cargo.toml`.
-Run it by hand from the Actions tab to build the executables without publishing anything.
+links above skip. Pushing a tag by itself publishes nothing: the workflow is started by the
+script, or by hand from the Actions tab (*Release → Run workflow* on `main`, with the tag; with
+no tag it builds the executables without publishing). It runs on `main` and checks out the tag,
+so each release reuses the previous one's build cache, and it refuses a tag that doesn't match
+the version in `Cargo.toml`.
 
 </details>
 

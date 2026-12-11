@@ -1,15 +1,26 @@
 name: Release
 
-# Push a tag like v0.2.0 (matching the version in Cargo.toml) to build SweepSpot for Windows,
-# Linux and macOS and publish a GitHub Release with the binaries and their checksums.
-# Run it by hand (Actions → Release → Run workflow) to build the binaries without publishing.
+# Builds SweepSpot for Windows, Linux and macOS and publishes a GitHub Release with the
+# executables and their checksums. scripts/release.ps1 (Rider: Release) pushes the version tag
+# and then starts this workflow. By hand: Actions → Release → Run workflow on main, with the tag.
+# Leave the tag empty to build the executables of main without publishing anything.
+#
+# It always runs on main and checks out the tagged commit, instead of running on the tag: a run
+# can only reuse build caches saved on its own branch or tag (or on main), so runs started from
+# tags would each compile everything from scratch. On main, every run reuses the last one's.
 #
 # The asset names carry no version, so the README can link straight to
 # https://github.com/<owner>/<repo>/releases/latest/download/<asset>.
+run-name: ${{ inputs.tag != '' && format('Release {0}', inputs.tag) || 'Build executables (not published)' }}
+
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Version tag to publish, like v0.2.0 (already pushed). Empty: only build."
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -33,14 +44,18 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag != '' && format('refs/tags/{0}', inputs.tag) || '' }}
 
       - name: Tag matches the version in Cargo.toml
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: inputs.tag != ''
         shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
         run: |
           version=$(grep -m1 -E '^version *= *"' Cargo.toml | cut -d'"' -f2)
-          if [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+          if [ "${TAG#v}" != "$version" ]; then
+            echo "::error::Tag $TAG does not match version $version in Cargo.toml"
             exit 1
           fi
 
@@ -85,7 +100,7 @@ jobs:
   publish:
     name: Publish release
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: inputs.tag != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -103,10 +118,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.tag }}
         run: |
           if gh release view "$TAG" > /dev/null 2>&1; then
-            # A re-run: replace the assets of the existing release.
+            # Built again: replace the assets of the existing release.
             gh release upload "$TAG" dist/* --clobber
           else
             flags=(--title "SweepSpot ${TAG#v}" --generate-notes --verify-tag)

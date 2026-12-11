@@ -15,11 +15,14 @@
     4. Commits everything that changed, uncommitted work included, as "Release vX.Y.Z", but
        first checks that none of it contains your email address, your user folder or your
        computer's name. Tags that commit vX.Y.Z and pushes both.
-    5. The Release workflow on GitHub (.github/workflows/release.yml) builds the executables,
-       about 15 minutes, and publishes them. With the GitHub CLI (gh) installed and signed in,
-       the script waits for it and prints the links; -NoWait returns right after the push.
+    5. Starts the Release workflow on GitHub (.github/workflows/release.yml), which builds the
+       executables and publishes them, waits for it and prints the links (-NoWait returns
+       once it has started). This needs the GitHub CLI (gh), signed in; without it the script
+       says how to start the workflow by hand.
 
     -DryRun does the checks of step 2 and shows what would happen, changing nothing.
+    -Republish vX.Y.Z builds an already pushed tag again and replaces its release's executables,
+    for when its build failed for reasons outside the code (nothing is committed).
 
 .EXAMPLE
     .\scripts\release.ps1                        # 0.1.0 -> 0.1.1
@@ -27,6 +30,7 @@
     .\scripts\release.ps1 -Version 1.0.0-beta.1  # a pre-release: the download links skip it
     .\scripts\release.ps1 -Message 'Snap speakers to walls'   # adds a line to the commit
     .\scripts\release.ps1 -DryRun
+    .\scripts\release.ps1 -Republish v0.1.1
 #>
 param(
     [ValidateSet('patch', 'minor', 'major')]
@@ -35,7 +39,8 @@ param(
     [string]$Message,
     [switch]$SkipChecks,
     [switch]$NoWait,
-    [switch]$DryRun
+    [switch]$DryRun,
+    [string]$Republish
 )
 
 $ErrorActionPreference = 'Stop'
@@ -76,6 +81,99 @@ function Get-Output([string]$exe, [string[]]$argv) {
     $ErrorActionPreference = 'Continue'
     try { $out = & $exe @argv 2>$null } finally { $ErrorActionPreference = $saved }
     $out
+}
+
+# Starts the Release workflow for a pushed tag, waits for it unless -NoWait, and prints the
+# download links. The workflow runs on main (it checks out the tag), so it reuses the build
+# cache of the previous release instead of compiling everything again.
+function Start-ReleaseBuild([string]$tag) {
+    $actionsUrl = "https://github.com/$repo/actions/workflows/release.yml"
+    $releaseUrl = "https://github.com/$repo/releases/tag/$tag"
+    if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
+        Write-Host ("The GitHub CLI (gh) is not installed, so start the build yourself: $actionsUrl, " +
+            "Run workflow, branch main, tag $tag. Or install gh and run: scripts\release.ps1 -Republish $tag") -ForegroundColor Yellow
+        exit 0
+    }
+
+    Write-Host "==> Starting the Release workflow for $tag" -ForegroundColor Cyan
+    $started = [DateTime]::UtcNow
+    & gh workflow run release.yml -R $repo --ref main -f "tag=$tag"
+    if ($LASTEXITCODE -ne 0) {
+        Stop-Release ("Could not start the Release workflow (is gh signed in? gh auth login). " +
+            "Start it with: scripts\release.ps1 -Republish $tag")
+    }
+
+    # The run is named "Release <tag>" (run-name in release.yml). Older runs for the same tag
+    # can exist (-Republish), so only one created after the request counts.
+    $runId = $null
+    for ($i = 0; $i -lt 24 -and -not $runId; $i++) {
+        Start-Sleep -Seconds 5
+        $runs = (Get-Output gh @('run', 'list', '-R', $repo, '--workflow', 'release.yml', '--event', 'workflow_dispatch',
+                '--limit', '10', '--json', 'databaseId,displayTitle,createdAt')) -join "`n"
+        if ($runs) {
+            # Assigned first: Windows PowerShell passes a JSON array down the pipeline as one item.
+            $list = $runs | ConvertFrom-Json
+            foreach ($r in $list) {
+                $created = [DateTime]::Parse($r.createdAt).ToUniversalTime()
+                if ($r.displayTitle -eq "Release $tag" -and $created -ge $started.AddMinutes(-2)) { $runId = $r.databaseId; break }
+            }
+        }
+    }
+    if (-not $runId) {
+        Write-Host "Started, but the run did not show up yet. Follow it at $actionsUrl" -ForegroundColor Yellow
+        exit 0
+    }
+    $runUrl = "https://github.com/$repo/actions/runs/$runId"
+    if ($NoWait) {
+        Write-Host "Started: $runUrl"
+        Write-Host "The release will appear at $releaseUrl"
+        exit 0
+    }
+
+    Write-Host "==> Waiting for the build: $runUrl" -ForegroundColor Cyan
+    $seen = @{}
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        $json = (Get-Output gh @('run', 'view', $runId, '-R', $repo, '--json', 'status,conclusion,jobs')) -join "`n"
+        if ($json) {
+            $run = $json | ConvertFrom-Json
+            foreach ($job in $run.jobs) {
+                $state = if ($job.status -eq 'completed') { $job.conclusion } else { $job.status -replace '_', ' ' }
+                if ($seen[$job.name] -ne $state) {
+                    $seen[$job.name] = $state
+                    Write-Host ('    {0,5}  {1,-30} {2}' -f $clock.Elapsed.ToString('mm\:ss'), $job.name, $state)
+                }
+            }
+            if ($run.status -eq 'completed') { break }
+        }
+        if ($clock.Elapsed.TotalMinutes -gt 60) {
+            Write-Host "Still running after an hour. Follow it at $runUrl" -ForegroundColor Yellow
+            exit 0
+        }
+        Start-Sleep -Seconds 30
+    }
+
+    if ($run.conclusion -ne 'success') {
+        Write-Host ''
+        Write-Host "BUILD FAILED ($($run.conclusion)): $runUrl" -ForegroundColor Red
+        Write-Host "The tag $tag is on GitHub, but its executables were not published. If the code is at fault,"
+        Write-Host "fix it and release a new version. Otherwise build it again: scripts\release.ps1 -Republish $tag"
+        exit 1
+    }
+
+    Write-Host ''
+    Write-Host "==> Released $tag in $([math]::Round($clock.Elapsed.TotalMinutes)) min: $releaseUrl" -ForegroundColor Green
+    # "latest" is the newest full release: not a pre-release, nor an older tag built again.
+    $latest = (Get-Output gh @('release', 'view', '-R', $repo, '--json', 'tagName', '--jq', '.tagName')) -eq $tag
+    foreach ($asset in @(Get-Output gh @('release', 'view', $tag, '-R', $repo, '--json', 'assets', '--jq', '.assets[].name'))) {
+        if ($latest) { Write-Host "    https://github.com/$repo/releases/latest/download/$asset" }
+        else { Write-Host "    https://github.com/$repo/releases/download/$tag/$asset" }
+    }
+    if ($latest) {
+        Write-Host '    The README download links point at these now.'
+    } else {
+        Write-Host '    Not the newest full release: the README download links point at that one.'
+    }
 }
 
 # --- Toolchain (same search as build.ps1) ---------------------------------------------------
@@ -124,13 +222,27 @@ Remove-Item Env:CARGO_ENCODED_RUSTFLAGS -ErrorAction SilentlyContinue
 
 $branch = Get-Output git @('rev-parse', '--abbrev-ref', 'HEAD')
 if ($LASTEXITCODE -ne 0) { Stop-Release 'This is not a git checkout, or git is not installed.' }
-if ($branch -ne 'main') { Stop-Release "Releases are made from main, but this checkout is on '$branch'." }
 
 $remoteUrl = Get-Output git @('remote', 'get-url', 'origin')
 if (-not $remoteUrl -or $remoteUrl -notmatch 'github\.com[:/]([^/]+)/([^/]+?)(\.git)?/?$') {
     Stop-Release 'The remote "origin" is not a GitHub repository.'
 }
 $repo = "$($Matches[1])/$($Matches[2])"
+
+if ($Republish) {
+    if ($Republish -notmatch '^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') { Stop-Release "-Republish $Republish is not a version tag like v1.2.3." }
+    if (-not (Get-Output git @('ls-remote', '--tags', 'origin', "refs/tags/$Republish"))) {
+        Stop-Release "Tag $Republish is not on GitHub."
+    }
+    if ($DryRun) {
+        Write-Host "Dry run: would build $Republish again and publish its executables." -ForegroundColor Yellow
+        exit 0
+    }
+    Start-ReleaseBuild $Republish
+    exit 0
+}
+
+if ($branch -ne 'main') { Stop-Release "Releases are made from main, but this checkout is on '$branch'." }
 
 $email = Get-Output git @('config', 'user.email')
 if ($email -notmatch '@users\.noreply\.github\.com$') {
@@ -267,76 +379,6 @@ $script:versionChanged = $false    # committed: keep it from here on
 Invoke-Step "Tagging $tag" git @('tag', $tag)
 Invoke-Step 'Pushing to GitHub' git @('push', '--atomic', 'origin', 'main', $tag)
 
-$actionsUrl = "https://github.com/$repo/actions/workflows/release.yml"
-$releaseUrl = "https://github.com/$repo/releases/tag/$tag"
-Write-Host ''
-Write-Host "Pushed $tag. GitHub now builds the executables (about 15 minutes): $actionsUrl" -ForegroundColor Green
-
-# --- Wait for the Release workflow ---------------------------------------------------------------
-
-$gh = Get-Command gh -ErrorAction SilentlyContinue
-if ($NoWait -or -not $gh) {
-    if (-not $gh) { Write-Host 'Install the GitHub CLI (gh) to have this script wait for the build.' }
-    Write-Host "The release will appear at $releaseUrl"
-    exit 0
-}
-
-Write-Host '==> Waiting for the Release workflow' -ForegroundColor Cyan
-$runId = $null
-for ($i = 0; $i -lt 24 -and -not $runId; $i++) {
-    Start-Sleep -Seconds 5
-    $runs = (Get-Output gh @('run', 'list', '-R', $repo, '--workflow', 'release.yml', '--limit', '10', '--json', 'databaseId,headBranch')) -join "`n"
-    if ($runs) {
-        # Assigned first: Windows PowerShell passes a JSON array down the pipeline as one item.
-        $list = $runs | ConvertFrom-Json
-        foreach ($r in $list) { if ($r.headBranch -eq $tag) { $runId = $r.databaseId; break } }
-    }
-}
-if (-not $runId) {
-    Write-Host "Could not find the workflow run. Follow it at $actionsUrl" -ForegroundColor Yellow
-    exit 0
-}
-
-$runUrl = "https://github.com/$repo/actions/runs/$runId"
-Write-Host "    $runUrl"
-$seen = @{}
-$clock = [Diagnostics.Stopwatch]::StartNew()
-while ($true) {
-    $json = (Get-Output gh @('run', 'view', $runId, '-R', $repo, '--json', 'status,conclusion,jobs')) -join "`n"
-    if ($json) {
-        $run = $json | ConvertFrom-Json
-        foreach ($job in $run.jobs) {
-            $state = if ($job.status -eq 'completed') { $job.conclusion } else { $job.status -replace '_', ' ' }
-            if ($seen[$job.name] -ne $state) {
-                $seen[$job.name] = $state
-                Write-Host ('    {0,5}  {1,-30} {2}' -f $clock.Elapsed.ToString('mm\:ss'), $job.name, $state)
-            }
-        }
-        if ($run.status -eq 'completed') { break }
-    }
-    if ($clock.Elapsed.TotalMinutes -gt 60) {
-        Write-Host "Still running after an hour. Follow it at $runUrl" -ForegroundColor Yellow
-        exit 0
-    }
-    Start-Sleep -Seconds 30
-}
-
-if ($run.conclusion -ne 'success') {
-    Write-Host ''
-    Write-Host "BUILD FAILED ($($run.conclusion)): $runUrl" -ForegroundColor Red
-    Write-Host "The tag $tag is on GitHub, but no release was published. Fix the problem, then release a new version."
-    exit 1
-}
-
-Write-Host ''
-Write-Host "==> Released $tag in $([math]::Round($clock.Elapsed.TotalMinutes)) min: $releaseUrl" -ForegroundColor Green
-$latest = $new -notmatch '-'
-foreach ($asset in @(Get-Output gh @('release', 'view', $tag, '-R', $repo, '--json', 'assets', '--jq', '.assets[].name'))) {
-    if ($latest) { Write-Host "    https://github.com/$repo/releases/latest/download/$asset" }
-    else { Write-Host "    https://github.com/$repo/releases/download/$tag/$asset" }
-}
-if ($latest) {
-    Write-Host '    The README download links point at these now.'
-} else {
-    Write-Host '    A pre-release: the README download links keep pointing at the last full release.'
-}
+Write-Host ""
+Write-Host "Pushed $tag." -ForegroundColor Green
+Start-ReleaseBuild $tag
