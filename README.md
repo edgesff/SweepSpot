@@ -8,9 +8,8 @@
 
 Plan your room, measure with a USB microphone, and let the numbers say which placement really sounds best.
 
-[![Downloads](https://img.shields.io/github/downloads/gicstin/SweepSpot/total?style=flat-square&label=downloads&color=2563eb)](https://github.com/gicstin/SweepSpot/releases)
-[![Latest release](https://img.shields.io/github/v/release/gicstin/SweepSpot?style=flat-square&label=release&color=2563eb)](https://github.com/gicstin/SweepSpot/releases/latest)
-[![CI](https://img.shields.io/github/actions/workflow/status/gicstin/SweepSpot/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/gicstin/SweepSpot/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/badge/release-v0.1.1-2563eb?style=flat-square)](https://github.com/gicstin/SweepSpot/releases/latest)
+[![CI](https://github.com/gicstin/SweepSpot/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gicstin/SweepSpot/actions/workflows/ci.yml)
 ![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-4b5563?style=flat-square)
 ![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-b7410e?style=flat-square&logo=rust)
 [![Built with Slint](https://img.shields.io/badge/UI-Slint-2379f4?style=flat-square)](https://slint.dev)
@@ -350,8 +349,8 @@ Xcode command-line tools.
 
 Run **Release** in Rider, or `scripts\release.ps1`. It:
 
-1. bumps the version in `Cargo.toml` and `Cargo.lock` (patch by default: 0.1.0 → 0.1.1;
-   `-Bump minor`, `-Bump major` or `-Version 1.2.3` for others),
+1. bumps the version in `Cargo.toml`, `Cargo.lock` and the `README.md` release badge (patch by
+   default: 0.1.0 → 0.1.1; `-Bump minor`, `-Bump major` or `-Version 1.2.3` for others),
 2. formats the code and runs clippy and the tests,
 3. commits everything as `Release v0.1.1` (uncommitted work included), tags it `v0.1.1` and
    pushes both,

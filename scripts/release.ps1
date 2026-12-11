@@ -9,7 +9,7 @@
        or -Bump major, or exactly -Version.
     2. Changes nothing unless this checkout is on main, main is not behind GitHub, the tag is
        new, and git commits with a GitHub no-reply address (so your email is never published).
-    3. Sets the version in Cargo.toml and Cargo.lock, formats the code, and runs clippy and the
+    3. Sets the version in Cargo.toml, Cargo.lock and the README release badge, formats the code, and runs clippy and the
        tests like CI does (-SkipChecks skips clippy and the tests). If anything fails, the
        version is set back, so running the script again picks the same version.
     4. Commits everything that changed, uncommitted work included, as "Release vX.Y.Z", but
@@ -49,18 +49,24 @@ $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 $cargoToml = Join-Path $root 'Cargo.toml'
 $cargoLock = Join-Path $root 'Cargo.lock'
+$readmePath = Join-Path $root 'README.md'
 $utf8 = New-Object Text.UTF8Encoding $false
 
-# Cargo.toml and Cargo.lock as they were, to put back if the release stops after changing them.
+# Cargo.toml, Cargo.lock and README.md as they were, to put back if the release stops after changing them.
 $originalToml = [IO.File]::ReadAllText($cargoToml)
 $originalLock = [IO.File]::ReadAllText($cargoLock)
+$originalReadme = if (Test-Path $readmePath) { [IO.File]::ReadAllText($readmePath) } else { $null }
 $script:versionChanged = $false
+$script:readmeChanged = $false
 
 function Stop-Release([string]$message) {
     if ($script:versionChanged) {
         [IO.File]::WriteAllText($cargoToml, $originalToml, $utf8)
         [IO.File]::WriteAllText($cargoLock, $originalLock, $utf8)
-        Write-Host 'The version in Cargo.toml and Cargo.lock was set back.' -ForegroundColor Yellow
+        if ($script:readmeChanged -and $null -ne $originalReadme) {
+            [IO.File]::WriteAllText($readmePath, $originalReadme, $utf8)
+        }
+        Write-Host 'The version in Cargo.toml, Cargo.lock and README.md was set back.' -ForegroundColor Yellow
     }
     Write-Host "ERROR: $message" -ForegroundColor Red
     exit 1
@@ -311,6 +317,17 @@ if ($new -ne $current) {
     $toml = $originalToml.Substring(0, $group.Index) + $new + $originalToml.Substring($group.Index + $group.Length)
     $script:versionChanged = $true
     [IO.File]::WriteAllText($cargoToml, $toml, $utf8)
+    if ($null -ne $originalReadme -and $new -notmatch '-') {
+        $updatedReadme = [regex]::Replace(
+            $originalReadme,
+            'https://img\.shields\.io/badge/release-v[^-]+-2563eb',
+            "https://img.shields.io/badge/release-v$new-2563eb"
+        )
+        if ($updatedReadme -ne $originalReadme) {
+            [IO.File]::WriteAllText($readmePath, $updatedReadme, $utf8)
+            $script:readmeChanged = $true
+        }
+    }
     Invoke-Step "Setting version $new in Cargo.lock" cargo @('update', '--workspace', '--offline')
 }
 
