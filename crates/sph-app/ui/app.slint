@@ -2790,6 +2790,12 @@ export component AppWindow inherits Window {
                         clicked => { root.open-data-folder(); }
                     }
                 }
+                Text {
+                    text: "Licensed under PolyForm Noncommercial 1.0.0.\nRequired Notice: Copyright 2026 edgesff (https://github.com/edgesff/SweepSpot)";
+                    wrap: word-wrap;
+                    font-size: 10.5px;
+                    color: Theme.faint;
+                }
                 // Slint's badge grows to fill whatever room it gets: keep it modest.
                 AboutSlint { height: 110px; }
             }

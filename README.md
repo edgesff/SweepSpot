@@ -11,7 +11,7 @@ Plan your room, measure with a USB microphone, and let the numbers say which pla
 [![Latest release](https://img.shields.io/badge/release-v0.1.1-2563eb?style=flat-square)](https://github.com/edgesff/SweepSpot/releases/latest)
 [![CI](https://github.com/edgesff/SweepSpot/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/edgesff/SweepSpot/actions/workflows/ci.yml)
 ![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-4b5563?style=flat-square)
-![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-b7410e?style=flat-square&logo=rust)
+![Rust 1.96+](https://img.shields.io/badge/rust-1.96%2B-b7410e?style=flat-square&logo=rust)
 [![Built with Slint](https://img.shields.io/badge/UI-Slint-2379f4?style=flat-square)](https://slint.dev)
 [![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-6b7280?style=flat-square)](LICENSE.md)
 
@@ -290,7 +290,7 @@ to the exe and from `%APPDATA%\Speaker Position Helper`. Sessions (`.sphs`) and 
 
 ## Building from source
 
-Install Rust with [rustup](https://rustup.rs) (stable, 1.88 or newer), then:
+Install Rust with [rustup](https://rustup.rs) (stable, 1.96 or newer), then:
 
 ```sh
 cargo run --release                  # the app
@@ -418,7 +418,7 @@ docs/
 
 - EQ export (CamillaDSP, miniDSP, REW) for the residual after placement.
 - WAV export of impulse responses.
-- Non-rectangular rooms and furniture in the room model.
+- Non-rectangular rooms and furniture in the bass room model.
 
 ## Credits
 

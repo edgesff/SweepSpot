@@ -84,10 +84,15 @@ jobs:
       - name: Package
         shell: bash
         run: |
-          mkdir dist
+          mkdir dist stage
           case "${{ matrix.asset }}" in
-            *.exe) cp target/release/sweepspot.exe "dist/${{ matrix.asset }}" ;;
-            *)     tar -czf "dist/${{ matrix.asset }}" -C target/release sweepspot ;;
+            *.exe)
+              cp target/release/sweepspot.exe "dist/${{ matrix.asset }}"
+              ;;
+            *)
+              cp target/release/sweepspot LICENSE.md NOTICE stage/
+              tar -czf "dist/${{ matrix.asset }}" -C stage sweepspot LICENSE.md NOTICE
+              ;;
           esac
           ls -l dist
 
