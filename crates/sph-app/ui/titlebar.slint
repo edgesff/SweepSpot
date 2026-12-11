@@ -1,0 +1,267 @@
+// Custom window title bar (the window uses `no-frame: true`, so there is no OS title bar).
+//
+// Dragging the bar moves the window (Windows snap layouts still work, as the move is done by
+// the OS), double-clicking it maximizes/restores, and the buttons on the right replace the
+// native minimize / maximize / close buttons.
+
+import { Palette } from "std-widgets.slint";
+import { Theme, TipArea, AppMark } from "widgets.slint";
+
+// One of the three caption buttons (minimize, maximize/restore, close).
+component CaptionButton inherits Rectangle {
+    in property <string> icon-commands;
+    in property <bool> danger;
+    callback clicked();
+
+    width: 46px;
+    background: touch.pressed
+        ? (root.danger ? #b22a1c : Palette.foreground.with-alpha(0.12))
+        : touch.has-hover ? (root.danger ? #c42b1c : Palette.foreground.with-alpha(0.08)) : transparent;
+    animate background { duration: 90ms; }
+
+    Path {
+        width: 10px;
+        height: 10px;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: root.icon-commands;
+        stroke: root.danger && touch.has-hover ? white : Palette.foreground;
+        stroke-width: 1px;
+    }
+
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// A small flat button for the title bar: optional icon + label.
+component BarButton inherits Rectangle {
+    in property <string> text;
+    in property <string> tip;
+    in property <string> icon-stroke; // stroked icon, 16 × 16 view box
+    in property <string> icon-fill;   // filled icon, 16 × 16 view box
+    callback clicked();
+
+    height: 26px;
+    width: layout.preferred-width;
+    border-radius: 5px;
+    background: touch.pressed ? Palette.foreground.with-alpha(0.12) : touch.has-hover ? Palette.foreground.with-alpha(0.07) : transparent;
+    animate background { duration: 90ms; }
+
+    layout := HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 9px;
+        spacing: 6px;
+        if root.icon-stroke != "" || root.icon-fill != "": Rectangle {
+            width: 14px;
+            Path {
+                width: 14px;
+                height: 14px;
+                viewbox-width: 16;
+                viewbox-height: 16;
+                commands: root.icon-stroke;
+                stroke: Palette.foreground;
+                stroke-width: 1.3px;
+            }
+            Path {
+                width: 14px;
+                height: 14px;
+                viewbox-width: 16;
+                viewbox-height: 16;
+                commands: root.icon-fill;
+                fill: Palette.foreground;
+            }
+        }
+        Text {
+            text: root.text;
+            font-size: 12px;
+            vertical-alignment: center;
+            color: Palette.foreground;
+            opacity: 0.85;
+        }
+    }
+
+    touch := TipArea {
+        tip: root.tip;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component TitleBar inherits Rectangle {
+    in property <string> title;
+    in property <string> version; // e.g. "v0.1.0", shown muted after the title
+    in property <bool> maximized;
+    in property <int> theme-mode; // 0 system, 1 light, 2 dark
+    // 0 room planner, 1 measure.
+    in-out property <int> mode;
+    callback mode-changed(int);
+    callback cycle-theme();
+    in property <bool> imperial; // lengths in feet and inches
+    callback toggle-units();
+    callback about();
+    callback minimize();
+    callback toggle-maximize();
+    callback close();
+
+    height: 36px;
+    background: Theme.panel;
+
+    // Bottom separator.
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Palette.border;
+        opacity: 0.6;
+    }
+
+    HorizontalLayout {
+        WindowMoveArea {
+            horizontal-stretch: 1;
+            // Double-click anywhere on the empty part of the bar to maximize / restore.
+            TouchArea {
+                double-clicked => { root.toggle-maximize(); }
+            }
+            HorizontalLayout {
+                alignment: start;
+                padding-left: 12px;
+                spacing: 9px;
+                // App mark: the exe icon (assets/icon-small.svg), drawn natively so it is
+                // crisp at any scale.
+                VerticalLayout {
+                    alignment: center;
+                    AppMark { size: 18px; }
+                }
+                Text {
+                    text: root.title;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    color: Palette.foreground;
+                    opacity: 0.9;
+                }
+                Text {
+                    text: root.version;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                    color: Palette.foreground;
+                    opacity: 0.5;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            alignment: end;
+            spacing: 2px;
+            padding-right: 8px;
+            VerticalLayout {
+                alignment: center;
+                BarButton {
+                    text: root.theme-mode == 2 ? "Dark" : root.theme-mode == 1 ? "Light" : "System";
+                    // Moon / sun / half-filled circle.
+                    icon-stroke: root.theme-mode == 2
+                        ? "M 13.5 10 A 6 6 0 1 1 6 2.5 A 4.6 4.6 0 0 0 13.5 10 Z"
+                        : root.theme-mode == 1
+                        ? "M 5 8 A 3 3 0 1 0 11 8 A 3 3 0 1 0 5 8 Z M 8 1 L 8 2.8 M 8 13.2 L 8 15 M 1 8 L 2.8 8 M 13.2 8 L 15 8 M 3.05 3.05 L 4.3 4.3 M 11.7 11.7 L 12.95 12.95 M 3.05 12.95 L 4.3 11.7 M 11.7 4.3 L 12.95 3.05"
+                        : "M 2 8 A 6 6 0 1 0 14 8 A 6 6 0 1 0 2 8 Z";
+                    icon-fill: root.theme-mode == 0 ? "M 8 2 A 6 6 0 0 1 8 14 Z" : "";
+                    tip: "Theme: follow the system, light or dark. Click to switch.";
+                    clicked => { root.cycle-theme(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                BarButton {
+                    // Metric / imperial for every length in the app (values are kept in metres).
+                    text: root.imperial ? "ft · in" : "Metric";
+                    // Ruler.
+                    icon-stroke: "M 1.5 5 L 14.5 5 L 14.5 11 L 1.5 11 Z M 4 5 L 4 7.5 M 6.5 5 L 6.5 8.5 M 9 5 L 9 7.5 M 11.5 5 L 11.5 8.5";
+                    tip: "Length units: metres, or feet and inches. Click to switch.";
+                    clicked => { root.toggle-units(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                BarButton {
+                    text: "About";
+                    clicked => { root.about(); }
+                }
+            }
+        }
+
+        CaptionButton {
+            icon-commands: "M 0 5 L 10 5";
+            clicked => { root.minimize(); }
+        }
+        CaptionButton {
+            icon-commands: root.maximized
+                ? "M 0 2.5 L 7.5 2.5 L 7.5 10 L 0 10 Z M 2.5 2.5 L 2.5 0 L 10 0 L 10 7.5 L 7.5 7.5"
+                : "M 0.5 0.5 L 9.5 0.5 L 9.5 9.5 L 0.5 9.5 Z";
+            clicked => { root.toggle-maximize(); }
+        }
+        CaptionButton {
+            icon-commands: "M 0 0 L 10 10 M 10 0 L 0 10";
+            danger: true;
+            clicked => { root.close(); }
+        }
+    }
+
+    // Mode switch, centred on the bar: plan the room, or measure it.
+    mode-switch := Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: mode-row.preferred-width;
+        height: 26px;
+        border-radius: 8px;
+        background: Palette.foreground.with-alpha(0.06);
+        mode-row := HorizontalLayout {
+            padding: 2px;
+            spacing: 2px;
+            for m[i] in [
+                { label: "Room planner", icon: "M 2 3 L 14 3 L 14 13 L 2 13 Z M 5 6 L 5 6.01 M 11 6 L 11 6.01 M 8 10.5 L 8 10.51", tip: "Plan the layout on a floor plan with predicted acoustics. No microphone needed." },
+                { label: "Measure", icon: "M 1 9 C 3 9 3.5 4 5.5 4 C 7.5 4 7.5 12 9.5 12 C 11.5 12 12 7 15 7", tip: "Measure positions with a microphone and compare them." },
+            ]: Rectangle {
+                width: mode-label.preferred-width + 40px;
+                border-radius: 6px;
+                background: root.mode == i ? Theme.card : mode-touch.has-hover ? Palette.foreground.with-alpha(0.07) : transparent;
+                drop-shadow-blur: root.mode == i ? 4px : 0px;
+                drop-shadow-color: #00000026;
+                animate background { duration: 120ms; }
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 6px;
+                    alignment: center;
+                    VerticalLayout {
+                        alignment: center;
+                        Path {
+                            width: 14px;
+                            height: 14px;
+                            viewbox-width: 16;
+                            viewbox-height: 16;
+                            commands: m.icon;
+                            stroke: root.mode == i ? Theme.accent : Palette.foreground.with-alpha(0.6);
+                            stroke-width: 1.6px;
+                            stroke-line-cap: round;
+                        }
+                    }
+                    mode-label := Text {
+                        text: m.label;
+                        font-size: 12px;
+                        font-weight: root.mode == i ? 650 : 500;
+                        color: root.mode == i ? Palette.foreground : Palette.foreground.with-alpha(0.7);
+                        vertical-alignment: center;
+                    }
+                }
+                mode-touch := TipArea {
+                    tip: m.tip;
+                    clicked => {
+                        if (root.mode != i) {
+                            root.mode = i;
+                            root.mode-changed(i);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

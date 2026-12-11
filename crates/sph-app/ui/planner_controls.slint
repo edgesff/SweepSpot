@@ -1,0 +1,889 @@
+// Left rail for the Room planner: room dimensions & presets, layout presets, add buttons,
+// placement options, Auto-place CTA, and Undo / Redo.
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Overline, Segmented, InfoTip, TipArea } from "widgets.slint";
+import { Planner } from "planner_api.slint";
+import { PlannerFmt, PlannerToggle, PlannerSpinner } from "planner_utils.slint";
+
+// Compact numeric field for a single room dimension (W, L, or H).
+component DimField inherits VerticalLayout {
+    in property <string> label;
+    in property <string> tip;
+    in-out property <string> text;
+    out property <bool> editing <=> edit.has-focus;
+    private property <bool> dirty;
+    callback commit();
+
+    spacing: 3px;
+
+    Text {
+        text: root.label;
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.4px;
+        color: edit.has-focus ? Theme.accent : Theme.muted;
+        animate color { duration: 120ms; }
+    }
+
+    Rectangle {
+        height: 30px;
+        border-radius: 7px;
+        background: edit.has-focus ? Theme.card : Theme.sunken;
+        border-width: 1px;
+        border-color: edit.has-focus ? Theme.accent : Theme.line-strong;
+        animate background, border-color { duration: 120ms; }
+
+        HorizontalLayout {
+            padding-left: 7px;
+            padding-right: 6px;
+            spacing: 2px;
+
+            edit := TextInput {
+                horizontal-stretch: 1;
+                min-width: 24px;
+                text <=> root.text;
+                font-size: 12px;
+                font-weight: 600;
+                color: Theme.text;
+                selection-background-color: Theme.accent.with-alpha(0.35);
+                vertical-alignment: center;
+                edited => {
+                    root.dirty = true;
+                }
+                accepted => {
+                    root.dirty = false;
+                    root.commit();
+                    self.clear-focus();
+                }
+            }
+
+            Text {
+                text: Planner.length-unit;
+                font-size: 10.5px;
+                color: Theme.faint;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    changed editing => {
+        if (!self.editing && root.dirty) {
+            root.dirty = false;
+            root.commit();
+        }
+    }
+}
+
+// Clickable chip button for room and layout presets.
+component PresetChip inherits Rectangle {
+    in property <string> text;
+    in property <string> tip;
+    in property <bool> compact;
+    in property <string> icon-commands;
+    callback clicked();
+
+    height: root.compact ? 30px : 28px;
+    border-radius: 7px;
+    background: touch.pressed
+        ? Theme.accent-soft
+        : touch.has-hover ? Theme.card-hover : Theme.card;
+    border-width: 1px;
+    border-color: touch.has-hover ? Theme.accent.with-alpha(0.55) : Theme.line;
+    animate background, border-color { duration: 110ms; }
+
+    HorizontalLayout {
+        padding-left: root.compact ? 8px : 9px;
+        padding-right: 8px;
+        spacing: 7px;
+        alignment: root.compact ? center : start;
+
+        if root.icon-commands != "": VerticalLayout {
+            alignment: center;
+            Path {
+                width: 12px;
+                height: 12px;
+                viewbox-width: 16;
+                viewbox-height: 16;
+                stroke: touch.has-hover ? Theme.accent : Theme.faint;
+                stroke-width: 1.5px;
+                stroke-line-cap: round;
+                stroke-line-join: round;
+                commands: root.icon-commands;
+            }
+        }
+
+        Text {
+            text: root.text;
+            font-size: 11.5px;
+            font-weight: 550;
+            color: touch.has-hover ? Theme.text : Theme.text.with-alpha(0.88);
+            vertical-alignment: center;
+            horizontal-alignment: root.compact ? center : left;
+            overflow: elide;
+            horizontal-stretch: root.compact ? 0 : 1;
+        }
+    }
+
+    touch := TipArea {
+        tip: root.tip != "" ? root.tip : root.text;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// One clickable wall or corner on the "Aim at" mini plan.
+component AnchorTarget inherits Rectangle {
+    in property <bool> active;
+    in property <bool> corner;
+    in property <string> tip;
+    callback clicked();
+
+    width: root.corner ? 18px : 26px;
+    height: root.corner ? 18px : 12px;
+    border-radius: root.corner ? 9px : 6px;
+    background: root.active
+        ? Theme.accent
+        : touch.pressed ? Theme.accent-soft : touch.has-hover ? Theme.card-hover : Theme.card;
+    border-width: 1.5px;
+    border-color: root.active || touch.has-hover ? Theme.accent : Theme.line-strong;
+    drop-shadow-blur: touch.has-hover ? 6px : 0px;
+    drop-shadow-color: Theme.dark ? #00000055 : #0f172a22;
+    animate background, border-color, drop-shadow-blur { duration: 110ms; }
+
+    Rectangle {
+        width: 6px;
+        height: 6px;
+        border-radius: 3px;
+        background: root.active ? Theme.card : touch.has-hover ? Theme.accent : Theme.faint;
+    }
+
+    touch := TipArea {
+        tip: root.tip;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Mini top view of the room: click a wall to line the speakers up along it, or a corner to set
+// them up across it at 45° (seat on the corner's diagonal). The seat always faces the speakers.
+component AnchorPicker inherits Rectangle {
+    in property <int> current;
+    in property <float> room-w;
+    in property <float> room-l;
+    callback picked(int);
+
+    property <float> aspect: Math.max(0.2, root.room-w) / Math.max(0.2, root.room-l);
+    property <length> box-w: Math.min(root.width - 30px, (root.height - 30px) * root.aspect);
+    property <length> box-h: root.box-w / root.aspect;
+    property <length> box-x: (root.width - root.box-w) / 2;
+    property <length> box-y: (root.height - root.box-h) / 2;
+    height: 118px;
+
+    Rectangle {
+        x: root.box-x;
+        y: root.box-y;
+        width: root.box-w;
+        height: root.box-h;
+        border-radius: 4px;
+        background: Theme.sunken;
+        border-width: 1.5px;
+        border-color: Theme.line-strong;
+
+        Text {
+            text: "front";
+            y: 5px;
+            font-size: 9px;
+            font-weight: 650;
+            letter-spacing: 0.4px;
+            color: Theme.faint;
+            horizontal-alignment: center;
+            width: parent.width;
+        }
+    }
+
+    for t[i] in [
+        { fx: 0.5, fy: 0.0, corner: false, tip: "Speakers along the front wall" },
+        { fx: 1.0, fy: 0.0, corner: true, tip: "Speakers across the front-right corner at 45°" },
+        { fx: 1.0, fy: 0.5, corner: false, tip: "Speakers along the right wall" },
+        { fx: 1.0, fy: 1.0, corner: true, tip: "Speakers across the back-right corner at 45°" },
+        { fx: 0.5, fy: 1.0, corner: false, tip: "Speakers along the back wall" },
+        { fx: 0.0, fy: 1.0, corner: true, tip: "Speakers across the back-left corner at 45°" },
+        { fx: 0.0, fy: 0.5, corner: false, tip: "Speakers along the left wall" },
+        { fx: 0.0, fy: 0.0, corner: true, tip: "Speakers across the front-left corner at 45°" },
+    ]: AnchorTarget {
+        // Side-wall targets stand upright.
+        property <bool> upright: !t.corner && t.fy == 0.5;
+        corner: t.corner;
+        width: t.corner ? 18px : self.upright ? 12px : 26px;
+        height: t.corner ? 18px : self.upright ? 26px : 12px;
+        x: root.box-x + t.fx * root.box-w - self.width / 2;
+        y: root.box-y + t.fy * root.box-h - self.height / 2;
+        active: root.current == i;
+        tip: t.tip;
+        clicked => { root.picked(i); }
+    }
+}
+
+// Friendly tile button for adding a speaker or subwoofer.
+component AddItemButton inherits Rectangle {
+    in property <string> label;
+    in property <string> tip;
+    in property <bool> is-sub;
+    callback clicked();
+
+    height: 60px;
+    border-radius: 10px;
+    background: touch.pressed
+        ? Theme.accent-soft
+        : touch.has-hover ? Theme.card-hover : Theme.card;
+    border-width: 1px;
+    border-color: touch.has-hover ? Theme.accent.with-alpha(0.65) : Theme.line-strong;
+    drop-shadow-blur: touch.has-hover ? 8px : 0px;
+    drop-shadow-offset-y: touch.has-hover ? 2px : 0px;
+    drop-shadow-color: Theme.dark ? #00000044 : #0f172a12;
+    animate background, border-color, drop-shadow-blur { duration: 130ms; }
+
+    VerticalLayout {
+        alignment: center;
+        spacing: 5px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 26px;
+                height: 26px;
+                border-radius: 7px;
+                background: touch.has-hover ? Theme.accent-soft : Theme.sunken;
+                animate background { duration: 120ms; }
+
+                if !root.is-sub: Path {
+                    width: 16px;
+                    height: 16px;
+                    viewbox-width: 20;
+                    viewbox-height: 20;
+                    stroke: touch.has-hover ? Theme.accent : Theme.muted;
+                    stroke-width: 1.6px;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                    commands: "M 4.5 2.5 L 15.5 2.5 Q 16.5 2.5 16.5 3.5 L 16.5 16.5 Q 16.5 17.5 15.5 17.5 L 4.5 17.5 Q 3.5 17.5 3.5 16.5 L 3.5 3.5 Q 3.5 2.5 4.5 2.5 Z M 8.5 6.2 A 1.5 1.5 0 1 0 11.5 6.2 A 1.5 1.5 0 1 0 8.5 6.2 M 6.8 12.8 A 3.2 3.2 0 1 0 13.2 12.8 A 3.2 3.2 0 1 0 6.8 12.8";
+                }
+
+                if root.is-sub: Path {
+                    width: 16px;
+                    height: 16px;
+                    viewbox-width: 20;
+                    viewbox-height: 20;
+                    stroke: touch.has-hover ? Theme.accent : Theme.muted;
+                    stroke-width: 1.6px;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                    commands: "M 3 3 L 17 3 L 17 17 L 3 17 Z M 5.2 10 A 4.8 4.8 0 1 0 14.8 10 A 4.8 4.8 0 1 0 5.2 10 M 8.6 10 A 1.4 1.4 0 1 0 11.4 10 A 1.4 1.4 0 1 0 8.6 10";
+                }
+            }
+        }
+
+        Text {
+            text: root.label;
+            font-size: 11.5px;
+            font-weight: 650;
+            color: touch.has-hover ? Theme.accent : Theme.text;
+            horizontal-alignment: center;
+            animate color { duration: 120ms; }
+        }
+    }
+
+    touch := TipArea {
+        tip: root.tip;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Undo / Redo icon button.
+component HistoryButton inherits Rectangle {
+    in property <string> label;
+    in property <string> icon-commands;
+    in property <string> tip;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 30px;
+    border-radius: 8px;
+    background: !root.enabled
+        ? Theme.sunken.with-alpha(0.6)
+        : touch.pressed ? Theme.line-strong
+        : touch.has-hover ? Theme.card-hover : Theme.card;
+    border-width: 1px;
+    border-color: root.enabled && touch.has-hover ? Theme.line-strong : Theme.line;
+    opacity: root.enabled ? 1.0 : 0.45;
+    animate background, border-color, opacity { duration: 120ms; }
+
+    HorizontalLayout {
+        alignment: center;
+        spacing: 5px;
+
+        VerticalLayout {
+            alignment: center;
+            Path {
+                width: 13px;
+                height: 13px;
+                viewbox-width: 16;
+                viewbox-height: 16;
+                stroke: root.enabled ? Theme.text : Theme.faint;
+                stroke-width: 1.6px;
+                stroke-line-cap: round;
+                stroke-line-join: round;
+                commands: root.icon-commands;
+            }
+        }
+
+        Text {
+            text: root.label;
+            font-size: 11.5px;
+            font-weight: 600;
+            color: root.enabled ? Theme.text : Theme.faint;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TipArea {
+        tip: root.tip;
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component PlannerControls inherits Rectangle {
+    // Narrower on small windows (set by the room planner from its own width).
+    in property <bool> compact;
+    width: root.compact ? 232px : 248px;
+    background: Theme.panel;
+
+    // Room dimensions as Rust formats them (current units). Keep the text fields live-synced
+    // when walls are dragged, a layout is imported or the units change, without clobbering
+    // active typing.
+    property <string> synced-w: Planner.room-w-text;
+    property <string> synced-l: Planner.room-l-text;
+    property <string> synced-h: Planner.room-h-text;
+
+    changed synced-w => {
+        if (!w-field.editing) {
+            w-field.text = self.synced-w;
+        }
+    }
+    changed synced-l => {
+        if (!l-field.editing) {
+            l-field.text = self.synced-l;
+        }
+    }
+    changed synced-h => {
+        if (!h-field.editing) {
+            h-field.text = self.synced-h;
+        }
+    }
+
+    function commit-dims() {
+        Planner.room-dims-entered(w-field.text, l-field.text, h-field.text);
+        w-field.text = Planner.room-w-text;
+        l-field.text = Planner.room-l-text;
+        h-field.text = Planner.room-h-text;
+    }
+
+    VerticalLayout {
+        // Scrollable controls body.
+        scroll := ScrollView {
+            vertical-stretch: 1;
+            content-width: self.visible-width;
+            content-height: body.preferred-height;
+
+            body := VerticalLayout {
+                width: scroll.visible-width;
+                padding: 14px;
+                padding-bottom: 16px;
+                spacing: 14px;
+                alignment: start;
+
+                // ---- ROOM ----
+                VerticalLayout {
+                    spacing: 8px;
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Overline {
+                            text: "ROOM";
+                            vertical-alignment: center;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            InfoTip {
+                                text: "Inside dimensions: width (left to right wall), length (front to back wall) and ceiling height. Type a value and press Enter, or drag the right or back wall on the plan. Feet and inches work too, e.g. 12' 6\" (units: title bar).";
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        w-field := DimField {
+                            horizontal-stretch: 1;
+                            label: "WIDTH";
+                            text: Planner.room-w-text;
+                            commit => { root.commit-dims(); }
+                        }
+                        l-field := DimField {
+                            horizontal-stretch: 1;
+                            label: "LENGTH";
+                            text: Planner.room-l-text;
+                            commit => { root.commit-dims(); }
+                        }
+                        h-field := DimField {
+                            horizontal-stretch: 1;
+                            label: "HEIGHT";
+                            text: Planner.room-h-text;
+                            commit => { root.commit-dims(); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        PresetChip {
+                            horizontal-stretch: 1;
+                            compact: true;
+                            text: "Export…";
+                            tip: "Save this room and layout (size, seat, speakers, pins) to a file you can import later or share";
+                            icon-commands: "M 8 2.5 L 8 10 M 5 7 L 8 10 L 11 7 M 3 12.5 L 13 12.5";
+                            clicked => { Planner.export-layout(); }
+                        }
+                        PresetChip {
+                            horizontal-stretch: 1;
+                            compact: true;
+                            text: "Import…";
+                            tip: "Load a room and layout saved with Export (replaces the current one; Undo brings it back)";
+                            icon-commands: "M 8 10 L 8 2.5 M 5 5.5 L 8 2.5 L 11 5.5 M 3 12.5 L 13 12.5";
+                            clicked => { Planner.import-layout(); }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: Theme.line;
+                }
+
+                // ---- LAYOUT ----
+                if Planner.layout-presets.length > 0: VerticalLayout {
+                    spacing: 8px;
+
+                    Overline {
+                        text: "LAYOUT";
+                    }
+
+                    layout-grid := Rectangle {
+                        property <length> gap: 6px;
+                        property <length> row-h: 30px;
+                        property <length> col-w: (self.width - self.gap) / 2;
+                        height: Math.max(0px, Math.ceil(Planner.layout-presets.length / 2) * (self.row-h + self.gap) - self.gap);
+
+                        for preset[i] in Planner.layout-presets: PresetChip {
+                            x: Math.mod(i, 2) * (layout-grid.col-w + layout-grid.gap);
+                            y: Math.floor(i / 2) * (layout-grid.row-h + layout-grid.gap);
+                            width: layout-grid.col-w;
+                            height: layout-grid.row-h;
+                            compact: true;
+                            text: preset;
+                            clicked => { Planner.layout-preset(i); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: "AIM AT";
+                            font-size: 10px;
+                            font-weight: 700;
+                            letter-spacing: 0.4px;
+                            color: Theme.muted;
+                            vertical-alignment: center;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            InfoTip {
+                                text: "Click a wall to set the speakers up along it, or a corner to set them up across it: one speaker near each wall, the pair at 45° to both, the seat on the corner's diagonal. The seat always faces the speakers and turns as you drag them, even behind it or level with it.";
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+
+                    AnchorPicker {
+                        current: Planner.facing-anchor;
+                        room-w: Planner.room-w;
+                        room-l: Planner.room-l;
+                        picked(i) => { Planner.arrange(i); }
+                    }
+
+                    Text {
+                        text: Planner.facing-label;
+                        font-size: 10.5px;
+                        color: Theme.faint;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+
+                if Planner.layout-presets.length > 0: Rectangle {
+                    height: 1px;
+                    background: Theme.line;
+                }
+
+                // ---- ADD ----
+                VerticalLayout {
+                    spacing: 8px;
+
+                    Overline {
+                        text: "ADD";
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        AddItemButton {
+                            horizontal-stretch: 1;
+                            label: "+ Speaker";
+                            tip: "Add a main speaker. Its role is assigned in order: L, R, C, surrounds…";
+                            clicked => { Planner.add-item(0); }
+                        }
+                        AddItemButton {
+                            horizontal-stretch: 1;
+                            label: "+ Subwoofer";
+                            is-sub: true;
+                            tip: "Add a subwoofer. Two or more at opposite wall midpoints even out the bass across the seats.";
+                            clicked => { Planner.add-item(1); }
+                        }
+                    }
+
+                    // Furniture, doors and rugs.
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: "Objects in the room";
+                            font-size: 11.5px;
+                            font-weight: 500;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            InfoTip {
+                                text: "Furniture shapes the 3D acoustics above the bass: reflections, decay time and shadows (with its height). Auto-place keeps the speakers and the seat off beds, desks, cabinets and a door's swing; a rug can go under them.\n\nFurniture does not change the bass prediction (too small for bass wavelengths); Room sound covers that. Drag to move; click to type the exact size.";
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        PresetChip {
+                            compact: true;
+                            horizontal-stretch: 1;
+                            preferred-width: 10px;
+                            text: "Bed";
+                            tip: "Add a bed (1.6 × 2.0 m)";
+                            clicked => { Planner.add-object(0); }
+                        }
+                        PresetChip {
+                            compact: true;
+                            horizontal-stretch: 1;
+                            preferred-width: 10px;
+                            text: "Desk";
+                            tip: "Add a desk or table (1.2 × 0.6 m)";
+                            clicked => { Planner.add-object(1); }
+                        }
+                        PresetChip {
+                            compact: true;
+                            horizontal-stretch: 1;
+                            preferred-width: 10px;
+                            text: "Cabinet";
+                            tip: "Add a cabinet, bookcase or TV stand (1.0 × 0.45 m)";
+                            clicked => { Planner.add-object(2); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        PresetChip {
+                            compact: true;
+                            horizontal-stretch: 1;
+                            preferred-width: 10px;
+                            text: "Door";
+                            tip: "Add a door and the floor its swing needs (0.9 × 0.9 m)";
+                            clicked => { Planner.add-object(3); }
+                        }
+                        PresetChip {
+                            compact: true;
+                            horizontal-stretch: 1;
+                            preferred-width: 10px;
+                            text: "Rug";
+                            tip: "Add a rug (2.0 × 1.4 m): speakers and the seat can stand on it";
+                            clicked => { Planner.add-object(4); }
+                        }
+                        PresetChip {
+                            compact: true;
+                            horizontal-stretch: 1;
+                            preferred-width: 10px;
+                            text: "Sofa";
+                            tip: "Add a sofa (2.0 × 0.9 m) under the seat: it soaks up sound and shortens the echo";
+                            clicked => { Planner.add-object(5); }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: Theme.line;
+                }
+
+                // ---- OPTIONS ----
+                VerticalLayout {
+                    spacing: 10px;
+
+                    Overline {
+                        text: "OPTIONS";
+                    }
+
+                    // Mirror L/R
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: "Mirror L/R";
+                            font-size: 12px;
+                            font-weight: 500;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            InfoTip {
+                                text: "Moving Left (or a surround) moves its partner mirrored about the seat's axis, keeping the stereo image centred.";
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        VerticalLayout {
+                            alignment: center;
+                            PlannerToggle {
+                                checked <=> Planner.mirror-lock;
+                                tip: "Toggle symmetric L/R movement";
+                                toggled => { Planner.options-changed(); }
+                            }
+                        }
+                    }
+
+                    // Show reflections
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: "Show reflections";
+                            font-size: 12px;
+                            font-weight: 500;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            InfoTip {
+                                text: "Draw the first-reflection paths off the side walls and mark the reflection points: where an absorbing panel helps most. Click a marker to add or remove a panel.";
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        VerticalLayout {
+                            alignment: center;
+                            PlannerToggle {
+                                checked <=> Planner.show-reflections;
+                                tip: "Toggle first-reflection paths & wall markers";
+                                toggled => { Planner.options-changed(); }
+                            }
+                        }
+                    }
+
+                    // Seats: 1 / 3 / 5
+                    VerticalLayout {
+                        spacing: 5px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text {
+                                text: "Seats";
+                                font-size: 12px;
+                                font-weight: 500;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                InfoTip {
+                                    text: "Number of listening positions, 55 cm apart. The bass is judged at all of them; the middle one is the main seat (where the microphone goes).";
+                                }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        Segmented {
+                            small: true;
+                            items: ["1", "3", "5"];
+                            tips: ["One seat", "Three seats in a row (a sofa)", "Five seats in a row"];
+                            current <=> Planner.area-index;
+                            changed => { Planner.options-changed(); }
+                        }
+                    }
+
+                    // Room sound: Bare / Furnished / Treated (low-frequency decay time)
+                    VerticalLayout {
+                        spacing: 5px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text {
+                                text: "Room sound";
+                                font-size: 12px;
+                                font-weight: 500;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                InfoTip {
+                                    text: "Low-frequency damping of the room, i.e. its bass decay time (RT60). It doesn't move the peaks and dips, it makes them shallower and shorter. Also stands in for absorption not drawn on the plan.";
+                                }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        Segmented {
+                            small: true;
+                            items: ["Bare", "Furnished", "Treated"];
+                            tips: ["Hard floor, few soft things: long bass decay", "Sofa, rug, curtains, shelves", "Bass traps: short bass decay"];
+                            current <=> Planner.liveliness-index;
+                            changed => { Planner.options-changed(); }
+                        }
+                    }
+
+                    // Room EQ: None / Cuts / Full
+                    VerticalLayout {
+                        spacing: 5px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text {
+                                text: "Room EQ";
+                                font-size: 12px;
+                                font-weight: 500;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                InfoTip {
+                                    text: "Room correction you will apply after placement (Dirac, Audyssey, REW + DSP…). EQ can cut peaks but cannot fill dips, so with EQ planned, peaks count less and dips count fully.";
+                                }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        Segmented {
+                            small: true;
+                            items: ["None", "Cuts", "Full"];
+                            tips: ["No room EQ", "EQ that only cuts peaks", "Full room correction (cuts and boosts)"];
+                            current <=> Planner.eq-index;
+                            changed => { Planner.options-changed(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---- Sticky footer: Auto-place + Undo / Redo ----
+        Rectangle {
+            height: 1px;
+            background: Theme.line;
+        }
+
+        VerticalLayout {
+            padding: 12px;
+            padding-left: 14px;
+            padding-right: 14px;
+            spacing: 8px;
+
+            // Auto-place: the primary action.
+            auto-btn := Rectangle {
+                height: 40px;
+                border-radius: 9px;
+                background: Planner.optimizing
+                    ? Theme.accent-fill.with-alpha(0.75)
+                    : auto-touch.pressed
+                    ? Theme.accent-fill.darker(0.14)
+                    : auto-touch.has-hover ? Theme.accent-fill.brighter(0.08) : Theme.accent-fill;
+                animate background { duration: 120ms; }
+
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 8px;
+
+                    // Target / crosshair.
+                    if !Planner.optimizing: VerticalLayout {
+                        alignment: center;
+                        Path {
+                            width: 15px;
+                            height: 15px;
+                            viewbox-width: 16;
+                            viewbox-height: 16;
+                            stroke: white;
+                            stroke-width: 1.5px;
+                            stroke-line-cap: round;
+                            commands: "M 3 8 A 5 5 0 1 0 13 8 A 5 5 0 1 0 3 8 M 8 0.8 L 8 4 M 8 12 L 8 15.2 M 0.8 8 L 4 8 M 12 8 L 15.2 8";
+                        }
+                    }
+
+                    if Planner.optimizing: VerticalLayout {
+                        alignment: center;
+                        PlannerSpinner {
+                            size: 15px;
+                            tint: white;
+                        }
+                    }
+
+                    Text {
+                        text: Planner.optimizing ? "Optimizing…" : "Auto-place";
+                        font-size: 13.5px;
+                        font-weight: 700;
+                        color: white;
+                        vertical-alignment: center;
+                    }
+                }
+
+                auto-touch := TipArea {
+                    tip: "Search for the seat, speaker and subwoofer positions with the highest score. Pinned items stay put: select an item, then Pin.";
+                    enabled: !Planner.optimizing;
+                    mouse-cursor: Planner.optimizing ? progress : pointer;
+                    clicked => { Planner.auto-place(); }
+                }
+            }
+
+            // Undo / Redo buttons
+            HorizontalLayout {
+                spacing: 8px;
+
+                HistoryButton {
+                    horizontal-stretch: 1;
+                    label: "Undo";
+                    tip: "Undo last change (Ctrl+Z)";
+                    enabled: Planner.can-undo;
+                    icon-commands: "M 6 4 L 2.5 7.5 L 6 11 M 3 7.5 L 10.5 7.5 A 3 3 0 0 1 10.5 13.5 L 7.5 13.5";
+                    clicked => { Planner.undo(); }
+                }
+
+                HistoryButton {
+                    horizontal-stretch: 1;
+                    label: "Redo";
+                    tip: "Redo change (Ctrl+Y)";
+                    enabled: Planner.can-redo;
+                    icon-commands: "M 10 4 L 13.5 7.5 L 10 11 M 13 7.5 L 5.5 7.5 A 3 3 0 0 0 5.5 13.5 L 8.5 13.5";
+                    clicked => { Planner.redo(); }
+                }
+            }
+        }
+    }
+}

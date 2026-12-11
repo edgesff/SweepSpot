@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- App icon, 40 px and up. The white line is the title bar's response-curve mark (drawn on a
+       16-unit box), scaled onto a blue tile. icon-small.svg is the same picture tuned for
+       16–32 px. After editing either, regenerate app.ico and icon.png with the make_icon
+       example of sph-app (see examples/make_icon.rs). -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4c8dfa"/>
+      <stop offset="1" stop-color="#1d4ed8"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.20"/>
+      <stop offset="0.55" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="224" height="224" rx="52" fill="url(#tile)"/>
+  <rect x="16" y="16" width="224" height="224" rx="52" fill="url(#sheen)"/>
+  <rect x="17" y="17" width="222" height="222" rx="51" fill="none" stroke="#0b2a8a" stroke-opacity="0.35" stroke-width="2"/>
+  <!-- Faint graph grid. -->
+  <path d="M 52 84 H 204 M 52 128 H 204 M 52 172 H 204" stroke="#ffffff" stroke-opacity="0.18" stroke-width="4" stroke-linecap="round"/>
+  <!-- The curve: a soft shadow, then the line. -->
+  <g transform="translate(128 128) scale(11.4) translate(-8 -8)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 1 11 C 3 11 3.5 5 5.5 5 C 7.5 5 7.5 9 9.5 9 C 11.5 9 12 6 15 6" transform="translate(0 0.4)" stroke="#0b2a8a" stroke-opacity="0.35" stroke-width="1.7"/>
+    <path d="M 1 11 C 3 11 3.5 5 5.5 5 C 7.5 5 7.5 9 9.5 9 C 11.5 9 12 6 15 6" stroke="#ffffff" stroke-width="1.6"/>
+  </g>
+</svg>

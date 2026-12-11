@@ -1,0 +1,116 @@
+name: Release
+
+# Push a tag like v0.2.0 (matching the version in Cargo.toml) to build SweepSpot for Windows,
+# Linux and macOS and publish a GitHub Release with the binaries and their checksums.
+# Run it by hand (Actions → Release → Run workflow) to build the binaries without publishing.
+#
+# The asset names carry no version, so the README can link straight to
+# https://github.com/<owner>/<repo>/releases/latest/download/<asset>.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.asset }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: windows-latest
+            asset: sweepspot-windows-x64.exe
+          - os: ubuntu-24.04
+            asset: sweepspot-linux-x64.tar.gz
+          - os: macos-latest
+            asset: sweepspot-macos-arm64.tar.gz
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag matches the version in Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          version=$(grep -m1 -E '^version *= *"' Cargo.toml | cut -d'"' -f2)
+          if [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libfontconfig1-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev libxcb-shape0-dev libxcb-xfixes0-dev libwayland-dev
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+
+      - name: Build
+        env:
+          # Windows: link the C runtime statically, so the exe needs no Visual C++ redistributable.
+          RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
+          # The release profile keeps debug info for the MinGW build (see Cargo.toml). Linux and
+          # macOS binaries ship without it; with MSVC it goes to a .pdb, which is not shipped.
+          CARGO_PROFILE_RELEASE_STRIP: ${{ runner.os == 'Windows' && 'none' || 'debuginfo' }}
+        run: cargo build --release --locked -p sph-app
+
+      - name: Package
+        shell: bash
+        run: |
+          mkdir dist
+          case "${{ matrix.asset }}" in
+            *.exe) cp target/release/sweepspot.exe "dist/${{ matrix.asset }}" ;;
+            *)     tar -czf "dist/${{ matrix.asset }}" -C target/release sweepspot ;;
+          esac
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+
+  publish:
+    name: Publish release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            # A re-run: replace the assets of the existing release.
+            gh release upload "$TAG" dist/* --clobber
+          else
+            flags=(--title "SweepSpot ${TAG#v}" --generate-notes --verify-tag)
+            # Tags like v0.2.0-beta.1 are pre-releases, which releases/latest skips.
+            if [[ "$TAG" == *-* ]]; then flags+=(--prerelease); fi
+            gh release create "$TAG" dist/* "${flags[@]}"
+          fi

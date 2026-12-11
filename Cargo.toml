@@ -1,0 +1,58 @@
+[workspace]
+resolver = "2"
+members = ["crates/sph-core", "crates/sph-audio", "crates/sph-app"]
+default-members = ["crates/sph-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+
+[workspace.dependencies]
+sph-core = { path = "crates/sph-core" }
+sph-audio = { path = "crates/sph-audio" }
+realfft = "3.5"
+rustfft = "6.4"
+cpal = "0.18"
+rtrb = "0.4"
+slint = "1.19"
+slint-build = "1.19"
+rfd = "0.18"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+directories = "6"
+embed-resource = "3"
+raw-window-handle = "0.6"
+# Only for examples/make_icon.rs (Slint already builds it, so it costs nothing extra).
+resvg = { version = "0.49", default-features = false }
+
+# DSP on multi-second recordings is slow without optimizations, so keep debug builds usable.
+[profile.dev]
+opt-level = 1
+
+# No debug info for dependencies: the windows-gnu target embeds DWARF in the exe, and full
+# debug info for Slint & co. pushed the debug build past 400 MB. Our own crates keep theirs.
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+# Cargo strips debug info from release builds by default (`ld --strip-debug`). With recent
+# MinGW-w64 binutils (2.47, native Windows builds) that leaves pointers unrelocated, and every
+# release exe, build scripts included, crashes at startup with STATUS_ACCESS_VIOLATION.
+strip = "none"
+
+# Optimized build for the edit-run loop (scripts\build.ps1 default, exe in target\fast\).
+# lto = "off", not false: false still runs ThinLTO across the crate's codegen units, which took
+# ~30 s of every rebuild of the app crate. 64 codegen units (release inherits 4) give
+# incremental compilation fine-grained units to reuse. Measured on a 16-thread machine:
+# ~10 s after a Rust edit, ~45 s after a .slint edit (the whole generated UI is recompiled).
+[profile.fast]
+inherits = "release"
+lto = "off"
+codegen-units = 64
+incremental = true

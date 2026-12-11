@@ -1,0 +1,110 @@
+// Shared formatting helpers and small visual primitives for the Room planner.
+
+import { Theme, TipArea } from "widgets.slint";
+
+export global PlannerFmt {
+    // Clamp `v` into `[lo, hi]`.
+    public pure function clamp(v: float, lo: float, hi: float) -> float {
+        return Math.max(lo, Math.min(hi, v));
+    }
+
+    // Snap a metre value to the nearest 0.05 m (5 cm).
+    public pure function snap05(v: float) -> float {
+        return Math.round(v * 20) / 20;
+    }
+
+    // Format a non-negative float to 2 decimal places, e.g. 4.5 -> "4.50".
+    public pure function fmt2(v: float) -> string {
+        return Math.floor(Math.round(Math.max(0, v) * 100) / 100)
+            + "."
+            + (Math.round(Math.mod(Math.round(Math.max(0, v) * 100), 100)) < 10 ? "0" : "")
+            + Math.round(Math.mod(Math.round(Math.max(0, v) * 100), 100));
+    }
+
+    // Format a non-negative float to 1 decimal place, e.g. 4.5 -> "4.5".
+    public pure function fmt1(v: float) -> string {
+        return Math.floor(Math.round(Math.max(0, v) * 10) / 10)
+            + "."
+            + Math.round(Math.mod(Math.round(Math.max(0, v) * 10), 10));
+    }
+
+    // Format a signed dB value to 1 decimal place, e.g. +3.2 or −4.5.
+    public pure function fmt-db(v: float) -> string {
+        return (v >= 0.05 ? "+" : v <= -0.05 ? "−" : "") + root.fmt1(Math.abs(v)) + " dB";
+    }
+}
+
+// Smooth pill toggle switch for boolean options.
+export component PlannerToggle inherits Rectangle {
+    in-out property <bool> checked;
+    in property <bool> enabled: true;
+    in property <string> tip;
+    callback toggled();
+
+    width: 34px;
+    height: 19px;
+    border-radius: 9.5px;
+    background: root.checked
+        ? Theme.accent-fill
+        : touch.has-hover ? Theme.line-strong : Theme.sunken;
+    border-width: 1px;
+    border-color: root.checked ? Theme.accent-fill : Theme.line-strong;
+    opacity: root.enabled ? 1 : 0.45;
+    animate background, border-color { duration: 140ms; }
+
+    Rectangle {
+        x: root.checked ? parent.width - self.width - 2.5px : 2.5px;
+        y: (parent.height - self.height) / 2;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: root.checked ? white : Theme.muted;
+        drop-shadow-blur: 3px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: #00000033;
+        animate x { duration: 150ms; easing: ease-out; }
+        animate background { duration: 140ms; }
+    }
+
+    touch := TipArea {
+        tip: root.tip;
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled();
+        }
+    }
+}
+
+// Lightweight rotating arc spinner (only renders animation-tick when instantiated).
+export component PlannerSpinner inherits Rectangle {
+    in property <length> size: 14px;
+    in property <color> tint: Theme.accent;
+    width: root.size;
+    height: root.size;
+
+    property <angle> phase: Math.mod(animation-tick(), 900ms) / 900ms * 360deg;
+
+    Path {
+        width: root.size;
+        height: root.size;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        stroke: root.tint.with-alpha(0.24);
+        stroke-width: 2px;
+        commands: "M 8 2 A 6 6 0 1 1 7.99 2";
+    }
+
+    Path {
+        width: root.size;
+        height: root.size;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        stroke: root.tint;
+        stroke-width: 2px;
+        stroke-line-cap: round;
+        transform-rotation: root.phase;
+        commands: "M 8 2 A 6 6 0 0 1 14 8";
+    }
+}

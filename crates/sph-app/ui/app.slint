@@ -1,0 +1,2798 @@
+// SweepSpot — main window.
+//
+// Three columns:
+//   1. Setup: microphone (+ live level meter, clip LED, SPL), speakers, level, Measure.
+//   2. Positions: every measurement as a card, newest at the bottom (auto-scrolls), the best
+//      one crowned and pinned when it is scrolled out of view, a note per position, and one
+//      score chip per speaker so you see which speaker got better or worse.
+//   3. Results: placement score with its breakdown, one card per speaker, the best-of-each-
+//      speaker combination, and the plots.
+// All logic lives in Rust; this file only binds properties and forwards callbacks.
+
+import { Button, ComboBox, LineEdit, Slider, ScrollView, Palette, AboutSlint } from "std-widgets.slint";
+import { ResponsePlot, Curve, AxisTick, LegendItem } from "plot.slint";
+import { TitleBar } from "titlebar.slint";
+import { RoomPlanner } from "room_planner.slint";
+import { Planner, PlannerItem, PlannerGuide, PlannerMarker, PlannerScore, PlannerTip, PlannerMode, PlannerBand, PlannerReflection } from "planner_api.slint";
+import { Theme, Tip, TipArea, InfoTip, TipBubble, AppMark, Card, Overline, Badge, Crown, Delta, Segmented, ScoreRing, ScoreBar, HintLine, LevelMeter, SpeakerToggle, StepHeader, GhostButton, IconButton, BigButton } from "widgets.slint";
+
+export { Curve, AxisTick, LegendItem, Tip, Planner, PlannerItem, PlannerGuide, PlannerMarker, PlannerScore, PlannerTip, PlannerMode, PlannerBand, PlannerReflection }
+
+export struct SpeakerItem {
+    name: string,
+    checked: bool,
+    is-ref: bool,
+    color: color,
+    // Role (index into role-names); for the "moved" chips: the output channel.
+    role-index: int,
+}
+
+export struct ChipItem {
+    label: string,
+    color: color,
+    score: float,
+    has-delta: bool,
+    delta: float,
+    best: bool,
+    tip: string,
+}
+
+export struct PositionItem {
+    title: string,
+    note: string,
+    score: float,
+    has-score: bool,
+    has-delta: bool,
+    delta: float,
+    best: bool,
+    // Statistically tied with the best.
+    tied: bool,
+    // "±1.2 · 64% best · 3 takes".
+    meta: string,
+    meta-warn: bool,
+    chips: [ChipItem],
+}
+
+export struct PartItem {
+    label: string,
+    value: float,
+    available: bool,
+    detail: string,
+    tip: string,
+    weight: float,
+}
+
+export struct HintItem {
+    kind: int,
+    text: string,
+}
+
+export struct SpeakerCard {
+    channel: int,
+    name: string,
+    color: color,
+    score: float,
+    has-delta: bool,
+    delta: float,
+    delta-ref: string,
+    is-best: bool,
+    best-text: string,
+    best-index: int,
+    parts: [PartItem],
+    facts: string,
+    hints: [HintItem],
+    note: string,
+}
+
+export struct SettingRow {
+    label: string,
+    color: color,
+    distance: string,
+    delay: string,
+    trim: string,
+}
+
+export struct BestPick {
+    label: string,
+    color: color,
+    position: string,
+    index: int,
+    score: float,
+}
+
+component SecondaryButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> active;
+    callback clicked();
+    height: 36px;
+    border-radius: 9px;
+    background: root.active ? Theme.red.with-alpha(0.12) : touch.has-hover && root.enabled ? Theme.card-hover : Theme.card;
+    border-width: 1px;
+    border-color: root.active ? Theme.red.with-alpha(0.6) : Theme.line-strong;
+    opacity: root.enabled ? 1 : 0.5;
+    animate background { duration: 120ms; }
+    HorizontalLayout {
+        alignment: center;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Path {
+                width: 10px;
+                height: 10px;
+                viewbox-width: 10;
+                viewbox-height: 10;
+                fill: root.active ? Theme.red : Theme.accent;
+                commands: root.active ? "M 1 1 L 9 1 L 9 9 L 1 9 Z" : "M 1.5 0.5 L 9.5 5 L 1.5 9.5 Z";
+            }
+        }
+        Text {
+            text: root.text;
+            font-size: 12.5px;
+            font-weight: 650;
+            color: root.active ? Theme.red : Theme.text;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Note field with a pencil and a quiet look until focused.
+component NoteField inherits Rectangle {
+    in property <string> placeholder;
+    in-out property <string> text;
+    in property <bool> enabled: true;
+    callback edited(string);
+    height: 34px;
+    border-radius: 8px;
+    background: edit.has-focus ? Theme.card : Theme.sunken;
+    border-width: 1px;
+    border-color: edit.has-focus ? Theme.accent : Theme.line;
+    HorizontalLayout {
+        padding-left: 10px;
+        spacing: 6px;
+        VerticalLayout {
+            alignment: center;
+            Path {
+                width: 13px;
+                height: 13px;
+                viewbox-width: 16;
+                viewbox-height: 16;
+                stroke: Theme.faint;
+                stroke-width: 1.3px;
+                commands: "M 2.5 13.5 L 3.2 10.4 L 10.9 2.7 C 11.6 2 12.7 2 13.3 2.7 C 14 3.3 14 4.4 13.3 5.1 L 5.6 12.8 Z M 9.6 4 L 12 6.4";
+            }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            min-width: 40px;
+            edit := TextInput {
+                x: 0;
+                width: parent.width - 10px;
+                height: parent.height;
+                text <=> root.text;
+                enabled: root.enabled;
+                single-line: true;
+                font-size: 12.5px;
+                color: Theme.text;
+                selection-background-color: Theme.accent.with-alpha(0.35);
+                vertical-alignment: center;
+                edited => { root.edited(self.text); }
+                accepted => { self.clear-focus(); }
+            }
+            if root.text == "": Text {
+                x: 0;
+                width: parent.width - 10px;
+                height: parent.height;
+                text: root.placeholder;
+                font-size: 12.5px;
+                font-italic: true;
+                color: Theme.faint;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+    in property <int> focus-request;
+    changed focus-request => {
+        edit.focus();
+    }
+}
+
+component PositionRow inherits Rectangle {
+    in property <PositionItem> item;
+    in property <bool> selected;
+    in property <bool> pinned;
+    in property <bool> can-delete;
+    // Columns of speaker chips (set by the list so every card has the same height).
+    in property <int> chip-cols: 3;
+    property <length> chip-w: Math.min(120px, (root.width - 22px - (Math.max(1, root.chip-cols) - 1) * 5px) / Math.max(1, root.chip-cols));
+    callback clicked();
+    callback delete();
+    height: 102px;
+    border-radius: 11px;
+    background: root.selected ? Theme.accent-soft : touch.has-hover ? Theme.card-hover : Theme.card;
+    border-width: root.item.best ? 1.5px : root.selected ? 1.5px : 1px;
+    border-color: root.item.best ? Theme.gold.with-alpha(0.85) : root.selected ? Theme.accent.with-alpha(0.7) : Theme.line;
+    drop-shadow-blur: root.pinned ? 16px : 0px;
+    drop-shadow-offset-y: root.pinned ? 4px : 0px;
+    drop-shadow-color: Theme.gold.with-alpha(0.25);
+    animate background { duration: 120ms; }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    VerticalLayout {
+        alignment: start;
+        padding: 9px;
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 10px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 3px;
+                HorizontalLayout {
+                    spacing: 6px;
+                    if root.item.best: VerticalLayout {
+                        alignment: center;
+                        Crown { }
+                    }
+                    Text {
+                        text: root.item.title;
+                        font-size: 13.5px;
+                        font-weight: 700;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                    }
+                    if root.item.has-delta: Delta { value: root.item.delta; }
+                    if root.pinned: VerticalLayout {
+                        alignment: center;
+                        Badge { text: "PINNED"; tint: Theme.gold; }
+                    }
+                    if root.item.tied: VerticalLayout {
+                        alignment: center;
+                        Badge { text: "TIE"; tint: Theme.gold; }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                Text {
+                    text: root.item.note != "" ? root.item.note : "No note yet";
+                    font-size: 11.5px;
+                    font-italic: root.item.note == "";
+                    color: root.item.note != "" ? Theme.muted : Theme.faint;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.item.meta;
+                    font-size: 10.5px;
+                    color: root.item.meta-warn ? Theme.amber : Theme.faint;
+                    overflow: elide;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                ScoreRing {
+                    size: 42px;
+                    thickness: 5px;
+                    value: root.item.score;
+                    empty: !root.item.has-score;
+                }
+            }
+        }
+        // Speaker chips: a grid of `chip-cols` equal columns. Narrow chips show the change as an
+        // arrow only and mark the best placement with the gold outline alone.
+        Rectangle {
+            height: Math.max(20px, Math.ceil(root.item.chips.length / Math.max(1, root.chip-cols)) * 25px - 5px);
+            min-width: 0px;
+            clip: true;
+            for c[k] in root.item.chips: Rectangle {
+                x: Math.mod(k, Math.max(1, root.chip-cols)) * (root.chip-w + 5px);
+                y: Math.floor(k / Math.max(1, root.chip-cols)) * 25px;
+                width: root.chip-w;
+                height: 20px;
+                border-radius: 10px;
+                background: c.color.with-alpha(Theme.dark ? 0.2 : 0.1);
+                border-width: c.best ? 1px : 0px;
+                border-color: Theme.gold.with-alpha(0.85);
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    spacing: 4px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 7px;
+                            height: 7px;
+                            border-radius: 3.5px;
+                            background: c.color;
+                        }
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: c.label + " " + Math.round(c.score);
+                        font-size: 11px;
+                        font-weight: 650;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    if c.has-delta: Delta {
+                        value: c.delta;
+                        arrow-only: root.chip-w < 100px;
+                    }
+                    if c.best && root.chip-w >= 84px: VerticalLayout {
+                        alignment: center;
+                        Crown { width: 11px; height: 11px; }
+                    }
+                }
+                TipArea {
+                    tip: c.tip;
+                    clicked => { root.clicked(); }
+                }
+            }
+        }
+    }
+
+    // Delete (on hover).
+    del := Rectangle {
+        x: parent.width - 26px;
+        y: parent.height - 26px;
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        visible: root.can-delete && !root.pinned;
+        opacity: touch.has-hover || del-touch.has-hover ? 1 : 0;
+        background: del-touch.has-hover ? Theme.red : Theme.line-strong;
+        animate opacity { duration: 120ms; }
+        Path {
+            width: 8px;
+            height: 8px;
+            viewbox-width: 8;
+            viewbox-height: 8;
+            stroke: del-touch.has-hover ? white : Theme.text;
+            stroke-width: 1.3px;
+            commands: "M 1 1 L 7 7 M 7 1 L 1 7";
+        }
+        del-touch := TipArea {
+            tip: "Delete this position";
+            mouse-cursor: pointer;
+            clicked => { root.delete(); }
+        }
+    }
+}
+
+component SpeakerPanel inherits Card {
+    in property <SpeakerCard> card;
+    in property <bool> busy;
+    callback note-edited(int, string);
+    callback select-position(int);
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 12px;
+            Rectangle {
+                width: 4px;
+                border-radius: 2px;
+                background: root.card.color;
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 3px;
+                horizontal-stretch: 1;
+                HorizontalLayout {
+                    spacing: 7px;
+                    Text {
+                        text: root.card.name;
+                        font-size: 16px;
+                        font-weight: 750;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                    }
+                    if root.card.is-best: VerticalLayout {
+                        alignment: center;
+                        Badge { text: "BEST"; tint: Theme.gold; }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    if root.card.has-delta: Delta {
+                        value: root.card.delta;
+                        large: true;
+                    }
+                    Text {
+                        text: root.card.delta-ref;
+                        font-size: 11.5px;
+                        color: Theme.muted;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if !root.card.is-best && root.card.best-text != "": HorizontalLayout {
+                    spacing: 5px;
+                    VerticalLayout {
+                        alignment: center;
+                        Crown { width: 12px; height: 12px; }
+                    }
+                    best-link := Text {
+                        text: root.card.best-text;
+                        font-size: 11.5px;
+                        color: best-touch.has-hover ? Theme.accent : Theme.muted;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        best-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.select-position(root.card.best-index); }
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+            ScoreRing {
+                size: 68px;
+                thickness: 7px;
+                value: root.card.score;
+            }
+        }
+        Rectangle {
+            height: 1px;
+            background: Theme.line;
+        }
+        VerticalLayout {
+            spacing: 9px;
+            for p in root.card.parts: ScoreBar {
+                compact: true;
+                label: p.label;
+                value: p.value;
+                available: p.available;
+                detail: p.detail;
+                tip: p.tip;
+            }
+        }
+        if root.card.facts != "": Text {
+            text: root.card.facts;
+            font-size: 11.5px;
+            color: Theme.muted;
+            wrap: word-wrap;
+        }
+        for h in root.card.hints: HintLine {
+            kind: h.kind;
+            text: h.text;
+        }
+        NoteField {
+            text: root.card.note;
+            enabled: !root.busy;
+            placeholder: "Where is " + root.card.name + "? e.g. 40 cm from back wall, toe-in 10°";
+            edited(t) => { root.note-edited(root.card.channel, t); }
+        }
+    }
+}
+
+// "Why this score": the weighted parts of the placement score.
+component WhyScore inherits VerticalLayout {
+    in property <[PartItem]> parts;
+    spacing: 10px;
+    alignment: start;
+    HorizontalLayout {
+        spacing: 6px;
+        Overline {
+            text: "WHY THIS SCORE";
+            vertical-alignment: center;
+        }
+        VerticalLayout {
+            alignment: center;
+            InfoTip {
+                text: "The placement score (0–100) decides which position is best. It combines everything a speaker's position changes, each rated 0–100 and weighted (percentages on the right). Hover the (i) of each part for what it measures. With several speakers, the parts are averaged over the main speakers; each speaker's own breakdown is in its card below.";
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    for p in root.parts: ScoreBar {
+        label: p.label;
+        value: p.value;
+        available: p.available;
+        detail: p.detail;
+        tip: p.tip;
+        weight: p.weight;
+    }
+}
+
+// A labelled option row: label, (i) tip, then the control(s) on the right.
+component OptionRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> tip;
+    spacing: 6px;
+    Text {
+        text: root.label;
+        font-size: 12px;
+        color: Theme.text;
+        vertical-alignment: center;
+    }
+    VerticalLayout {
+        alignment: center;
+        InfoTip { text: root.tip; }
+    }
+    Rectangle { horizontal-stretch: 1; }
+    @children
+}
+
+// A compact checkbox look that matches the theme.
+component CheckToggle inherits HorizontalLayout {
+    in-out property <bool> checked;
+    in property <string> text;
+    callback toggled();
+    spacing: 6px;
+    VerticalLayout {
+        alignment: center;
+        box := Rectangle {
+            width: 16px;
+            height: 16px;
+            border-radius: 4px;
+            background: root.checked ? Theme.accent-fill : transparent;
+            border-width: 1.5px;
+            border-color: root.checked ? Theme.accent-fill : Theme.faint;
+            if root.checked: Path {
+                width: 11px;
+                height: 11px;
+                viewbox-width: 10;
+                viewbox-height: 10;
+                stroke: white;
+                stroke-width: 1.7px;
+                commands: "M 1.8 5.3 L 4.1 7.5 L 8.4 2.6";
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.checked = !root.checked;
+                    root.toggled();
+                }
+            }
+        }
+    }
+    Text {
+        text: root.text;
+        font-size: 12px;
+        color: Theme.text;
+        vertical-alignment: center;
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.checked = !root.checked;
+                root.toggled();
+            }
+        }
+    }
+}
+
+// Range and smoothing of the graph (Response and Ringing: range; Response and System: smoothing).
+component GraphViewControls inherits HorizontalLayout {
+    in property <int> graph-tab;
+    in-out property <int> view-index;
+    in-out property <int> smoothing-index;
+    callback view-changed();
+    spacing: 8px;
+    if root.graph-tab == 0 || root.graph-tab == 2: ComboBox {
+        width: 150px;
+        model: ["Full range", "Bass (20–500 Hz)"];
+        current-index <=> root.view-index;
+        selected => { root.view-changed(); }
+    }
+    if root.graph-tab <= 1: ComboBox {
+        width: 118px;
+        model: ["1/3 octave", "1/6 octave", "1/12 octave", "1/24 octave"];
+        current-index <=> root.smoothing-index;
+        selected => { root.view-changed(); }
+    }
+    if root.graph-tab <= 1: VerticalLayout {
+        alignment: center;
+        InfoTip {
+            text: "Fractional-octave smoothing: each point is averaged over a band this wide around its frequency. 1/3 octave shows the tonal balance; 1/12–1/24 octave shows narrow peaks and dips. Scores use their own fixed smoothing.";
+        }
+    }
+}
+
+// The options of the current graph tab (target / overlay, or speaker / normalize / delay line).
+component GraphOptions inherits HorizontalLayout {
+    in property <int> graph-tab;
+    in-out property <int> target-mode;
+    in-out property <bool> compare-best;
+    in property <[string]> tf-speakers;
+    in-out property <int> tf-speaker;
+    in-out property <bool> tf-normalize;
+    in-out property <bool> tf-gd-line;
+    callback view-changed();
+    spacing: 10px;
+    alignment: start;
+    if root.graph-tab <= 1: ComboBox {
+        width: 160px;
+        model: ["No target", "Preference curve", "Preferred range"];
+        current-index <=> root.target-mode;
+        selected => { root.view-changed(); }
+    }
+    if root.graph-tab <= 1: CheckToggle {
+        text: "Overlay best";
+        checked <=> root.compare-best;
+        toggled => { root.view-changed(); }
+    }
+    if root.graph-tab <= 1: VerticalLayout {
+        alignment: center;
+        InfoTip {
+            text: "Preference curve: the in-room response you set under the score (a gently falling line with your bass shelf). Preferred range: the band around it that listeners in Harman's studies preferred.\n\nOverlay best: draws the best position faded behind the selected one.";
+        }
+    }
+    if root.graph-tab == 2: ComboBox {
+        width: 120px;
+        model: root.tf-speakers;
+        current-index <=> root.tf-speaker;
+        selected => { root.view-changed(); }
+    }
+    if root.graph-tab == 2: CheckToggle {
+        text: "Normalize each frequency";
+        checked <=> root.tf-normalize;
+        toggled => { root.view-changed(); }
+    }
+    if root.graph-tab == 2: CheckToggle {
+        text: "Arrival line";
+        checked <=> root.tf-gd-line;
+        toggled => { root.view-changed(); }
+    }
+    if root.graph-tab == 2: VerticalLayout {
+        alignment: center;
+        InfoTip {
+            text: "Normalize each frequency: scales every frequency to its own peak, so decay is comparable across the spectrum.\n\nArrival line: the group delay, when each frequency first arrives.";
+        }
+    }
+}
+
+// A small labelled number field (room size).
+component SizeField inherits HorizontalLayout {
+    in property <string> label;
+    in-out property <string> text;
+    callback accepted();
+    spacing: 4px;
+    Text {
+        text: root.label;
+        width: 46px;
+        font-size: 12px;
+        color: Theme.muted;
+        vertical-alignment: center;
+    }
+    LineEdit {
+        horizontal-stretch: 1;
+        text <=> root.text;
+        input-type: decimal;
+        accepted => { root.accepted(); }
+    }
+    Text {
+        text: "m";
+        font-size: 12px;
+        color: Theme.muted;
+        vertical-alignment: center;
+    }
+}
+
+// Top view of the room with the predicted bass map, and its controls.
+component RoomView inherits HorizontalLayout {
+    in property <image> room-image;
+    in property <float> room-aspect: 0.75;
+    in-out property <string> room-w;
+    in-out property <string> room-l;
+    in-out property <string> room-h;
+    in property <bool> room-entered;
+    in property <[string]> place-options;
+    in-out property <int> place-index;
+    in property <[string]> map-options;
+    in-out property <int> map-index;
+    in property <string> room-text;
+    in property <bool> room-busy;
+    in property <[LegendItem]> room-legend;
+    callback room-dims-edited(string, string, string);
+    callback room-clicked(float, float);
+    callback place-changed(int);
+    callback map-changed(int);
+    spacing: 14px;
+    area := Rectangle {
+        horizontal-stretch: 1;
+        min-height: 160px;
+        min-width: 160px;
+        property <length> iw: Math.min(self.width, (self.height - 16px) * root.room-aspect);
+        property <length> ih: self.iw / root.room-aspect;
+        Text {
+            x: (parent.width - parent.iw) / 2;
+            y: 0px;
+            width: parent.iw;
+            height: 14px;
+            text: "FRONT WALL";
+            font-size: 9.5px;
+            font-weight: 800;
+            letter-spacing: 1px;
+            color: Theme.faint;
+            horizontal-alignment: center;
+        }
+        img := Image {
+            x: (parent.width - parent.iw) / 2;
+            y: 16px;
+            width: parent.iw;
+            height: parent.ih;
+            source: root.room-image;
+            image-fit: fill;
+            TouchArea {
+                mouse-cursor: crosshair;
+                clicked => {
+                    root.room-clicked(self.mouse-x / self.width, self.mouse-y / self.height);
+                }
+            }
+        }
+        if root.room-busy: Rectangle {
+            x: img.x + 8px;
+            y: img.y + 8px;
+            width: busy-text.preferred-width + 16px;
+            height: 24px;
+            border-radius: 12px;
+            background: Theme.card.with-alpha(0.9);
+            busy-text := Text {
+                text: "Predicting…";
+                font-size: 11.5px;
+                color: Theme.text;
+            }
+        }
+    }
+    side := ScrollView {
+      width: 250px;
+      content-width: self.visible-width;
+      content-height: side-col.preferred-height;
+      side-col := VerticalLayout {
+        width: side.visible-width - 10px;
+        spacing: 8px;
+        alignment: start;
+        HorizontalLayout {
+            spacing: 6px;
+            Overline {
+                text: "ROOM";
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                InfoTip {
+                    text: "Draw your room once: its inside size, then click where the seat and each speaker are (seen from above, front wall at the top). The app fits a model of the room's bass modes to this measurement and predicts the bass, as heard across your listening area, for every spot you could move a speaker to. It is a rectangular-room model: furniture, openings and wall construction make it approximate, so it suggests a next move and the next measurement decides. Mirror-moving left and right keeps the stereo image symmetric.";
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        SizeField {
+            label: "Width";
+            text <=> root.room-w;
+            accepted => { root.room-dims-edited(root.room-w, root.room-l, root.room-h); }
+        }
+        SizeField {
+            label: "Length";
+            text <=> root.room-l;
+            accepted => { root.room-dims-edited(root.room-w, root.room-l, root.room-h); }
+        }
+        SizeField {
+            label: "Height";
+            text <=> root.room-h;
+            accepted => { root.room-dims-edited(root.room-w, root.room-l, root.room-h); }
+        }
+        HorizontalLayout {
+            Rectangle { horizontal-stretch: 1; }
+            GhostButton {
+                text: root.room-entered ? "Apply size" : "Use this room";
+                tint: Theme.accent;
+                clicked => { root.room-dims-edited(root.room-w, root.room-l, root.room-h); }
+            }
+        }
+        Text {
+            text: "Next click places";
+            font-size: 11.5px;
+            color: Theme.muted;
+        }
+        ComboBox {
+            model: root.place-options;
+            current-index <=> root.place-index;
+            selected => { root.place-changed(self.current-index); }
+        }
+        if root.map-options.length > 0: Text {
+            text: "Predict moving";
+            font-size: 11.5px;
+            color: Theme.muted;
+        }
+        if root.map-options.length > 0: ComboBox {
+            model: root.map-options;
+            current-index <=> root.map-index;
+            selected => { root.map-changed(self.current-index); }
+        }
+        for l in root.room-legend: HorizontalLayout {
+            spacing: 6px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 9px;
+                    height: 9px;
+                    border-radius: 4.5px;
+                    background: l.color;
+                }
+            }
+            Text {
+                text: l.label;
+                font-size: 11.5px;
+                color: Theme.text;
+            }
+        }
+        Text {
+            text: root.room-text;
+            font-size: 11.5px;
+            wrap: word-wrap;
+            color: Theme.text;
+        }
+      }
+    }
+}
+
+// The graph: Response / System / Ringing / Room tabs, their options, the plot and its notes.
+// It fills the bottom part of the results area, below the scores, and never scrolls away.
+component GraphCard inherits Card {
+    // 1: tabs, options and range on one row (wide card); 2: options on a second row;
+    // 3: range on a second row and options on a third (narrow card).
+    in property <int> rows: 1;
+
+    in-out property <int> graph-tab;
+    in-out property <int> view-index;
+    in-out property <int> smoothing-index;
+    in-out property <int> target-mode;
+    in-out property <bool> compare-best;
+    in property <[string]> tf-speakers;
+    in-out property <int> tf-speaker;
+    in-out property <bool> tf-normalize;
+    in-out property <bool> tf-gd-line;
+    in property <[string]> timing-notes;
+
+    in property <[Curve]> curves;
+    in property <string> grid-commands;
+    in property <[AxisTick]> x-ticks;
+    in property <[AxisTick]> y-ticks;
+    in property <[LegendItem]> legend;
+    in property <float> log-f-min;
+    in property <float> log-f-max;
+    in property <float> y-top;
+    in property <float> y-bottom;
+    in property <string> y-unit;
+    in property <string> caption;
+    in property <image> heatmap;
+    in property <bool> show-heatmap;
+
+    in property <image> room-image;
+    in property <float> room-aspect;
+    in-out property <string> room-w;
+    in-out property <string> room-l;
+    in-out property <string> room-h;
+    in property <bool> room-entered;
+    in property <[string]> place-options;
+    in-out property <int> place-index;
+    in property <[string]> map-options;
+    in-out property <int> map-index;
+    in property <string> room-text;
+    in property <bool> room-busy;
+    in property <[LegendItem]> room-legend;
+    callback room-dims-edited(string, string, string);
+    callback room-clicked(float, float);
+    callback place-changed(int);
+    callback map-changed(int);
+
+    callback view-changed();
+
+    VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 10px;
+            Segmented {
+                horizontal-stretch: 0;
+                items: ["Response", "System", "Ringing", "Room"];
+                tips: [
+                    "Frequency response of each speaker at the listening position",
+                    "Bass of all speakers added together as you hear it, with the crossover",
+                    "Time–frequency view (spectrogram): which frequencies keep ringing",
+                    "Room model: predicted bass for moving a speaker",
+                ];
+                current <=> root.graph-tab;
+                changed => { root.view-changed(); }
+            }
+            VerticalLayout {
+                alignment: center;
+                InfoTip {
+                    text: root.graph-tab == 0
+                        ? "Frequency response at the listening position, per speaker. The grey line/band is your preference curve. With 'Overlay best', the best position is drawn faded behind for comparison."
+                        : root.graph-tab == 1
+                        ? "The bass as you hear it: every speaker that plays bass, added together with its real timing and your crossover (blue), averaged over the mic points. The shaded band is the seat-to-seat range, the grey line what you would get if the speakers did not interfere: where blue falls below grey, they cancel. Orange is the subwoofer before the suggested delay/polarity. The strip at the top marks the band the bass score uses."
+                        : root.graph-tab == 2
+                        ? "Ringing: energy over time (up) and frequency (across) for one speaker. Read it bottom-up: the bright ridge along the arrival line is when each frequency first gets to you; tall bright streaks above it are frequencies that keep sounding after the note stops, usually room modes. Moving the speaker or the seat changes how strongly they ring."
+                        : "A top view of the room with the predicted bass for moving one speaker (or the left/right pair, mirrored). Green spots are predicted smoother than now, red rougher. The dotted line is the suggested next move.";
+                }
+            }
+            if root.rows == 1: GraphOptions {
+                graph-tab: root.graph-tab;
+                target-mode <=> root.target-mode;
+                compare-best <=> root.compare-best;
+                tf-speakers: root.tf-speakers;
+                tf-speaker <=> root.tf-speaker;
+                tf-normalize <=> root.tf-normalize;
+                tf-gd-line <=> root.tf-gd-line;
+                view-changed => { root.view-changed(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if root.rows <= 2: GraphViewControls {
+                graph-tab: root.graph-tab;
+                view-index <=> root.view-index;
+                smoothing-index <=> root.smoothing-index;
+                view-changed => { root.view-changed(); }
+            }
+        }
+        if root.rows == 3 && root.graph-tab <= 2: HorizontalLayout {
+            GraphViewControls {
+                graph-tab: root.graph-tab;
+                view-index <=> root.view-index;
+                smoothing-index <=> root.smoothing-index;
+                view-changed => { root.view-changed(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        if root.rows >= 2 && root.graph-tab != 3: HorizontalLayout {
+            GraphOptions {
+                graph-tab: root.graph-tab;
+                target-mode <=> root.target-mode;
+                compare-best <=> root.compare-best;
+                tf-speakers: root.tf-speakers;
+                tf-speaker <=> root.tf-speaker;
+                tf-normalize <=> root.tf-normalize;
+                tf-gd-line <=> root.tf-gd-line;
+                view-changed => { root.view-changed(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        if root.graph-tab != 3: ResponsePlot {
+            vertical-stretch: 1;
+            min-height: 160px;
+            curves: root.curves;
+            grid-commands: root.grid-commands;
+            x-ticks: root.x-ticks;
+            y-ticks: root.y-ticks;
+            legend: root.legend;
+            log-f-min: root.log-f-min;
+            log-f-max: root.log-f-max;
+            y-top: root.y-top;
+            y-bottom: root.y-bottom;
+            y-unit: root.y-unit;
+            caption: root.caption;
+            heatmap: root.heatmap;
+            show-heatmap: root.show-heatmap;
+        }
+        if root.graph-tab == 3: RoomView {
+            vertical-stretch: 1;
+            room-image: root.room-image;
+            room-aspect: root.room-aspect;
+            room-w <=> root.room-w;
+            room-l <=> root.room-l;
+            room-h <=> root.room-h;
+            room-entered: root.room-entered;
+            place-options: root.place-options;
+            place-index <=> root.place-index;
+            map-options: root.map-options;
+            map-index <=> root.map-index;
+            room-text: root.room-text;
+            room-busy: root.room-busy;
+            room-legend: root.room-legend;
+            room-dims-edited(w, l, h) => { root.room-dims-edited(w, l, h); }
+            room-clicked(x, y) => { root.room-clicked(x, y); }
+            place-changed(i) => { root.place-changed(i); }
+            map-changed(i) => { root.map-changed(i); }
+        }
+        for a in root.timing-notes: Text {
+            text: a;
+            wrap: word-wrap;
+            font-size: 12px;
+            color: Theme.muted;
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "SweepSpot";
+    // Linux window icon; on Windows main.rs uses the exe's own icon resource instead.
+    icon: @image-url("../assets/icon.png");
+    // Set from build_info.rs: "v0.1.0" for the title bar; the About box's version line and
+    // where the app keeps its files.
+    in property <string> version-label;
+    in property <string> about-version;
+    in property <string> about-storage;
+    callback open-data-folder();
+    // Fits a 1080p screen at 125% scaling (1536×864 logical) with the taskbar; main.rs shrinks
+    // it to the work area on smaller or more scaled screens. The minimum fits 1366×768 at 125%
+    // and 1080p at 175%.
+    preferred-width: 1480px;
+    preferred-height: 800px;
+    min-width: 1024px;
+    min-height: 560px;
+    background: Theme.window;
+    no-frame: true;
+    resize-border-width: root.maximized ? 0px : 6px;
+
+    // ---- Window chrome & theme ----
+    // 0 room planner, 1 measure.
+    in-out property <int> app-mode;
+    callback app-mode-changed(int);
+    in-out property <int> theme-mode; // 0 follow system, 1 light, 2 dark
+    callback theme-changed(int);
+    // Lengths in feet and inches instead of metres, everywhere.
+    in-out property <bool> imperial;
+    callback units-changed(bool);
+    out property <bool> is-dark: Theme.dark;
+    function apply-theme() {
+        Palette.color-scheme = root.theme-mode == 2 ? ColorScheme.dark : root.theme-mode == 1 ? ColorScheme.light : ColorScheme.unknown;
+    }
+    init => { root.apply-theme(); }
+    changed theme-mode => { root.apply-theme(); }
+
+    // ---- Setup ----
+    in property <[string]> input-devices;
+    in-out property <int> input-index;
+    in property <[string]> output-devices;
+    in-out property <int> output-index;
+    in property <string> calibration-label: "No calibration file loaded";
+    in property <bool> calibration-loaded;
+    in property <[SpeakerItem]> speakers;
+    in property <[string]> role-names;
+    in property <bool> has-sub;
+    in property <[HintItem]> setup-warnings;
+    in-out property <string> ref-distance;
+    in-out property <float> level-db: -15;
+
+    // ---- Live input meter ----
+    in property <float> meter-level-db: -120;
+    in property <float> meter-hold-db: -120;
+    in property <bool> meter-clip;
+    in property <bool> meter-active;
+    in property <string> meter-readout: "–";
+    in property <string> meter-unit: "dBFS";
+    in property <bool> meter-has-spl;
+    in property <bool> spl-user-calibrated;
+    in property <bool> spl-can-calibrate;
+    property <bool> spl-editing;
+    in-out property <int> meter-weighting; // 0 Z, 1 A, 2 C
+    in property <string> meter-status;
+    in property <int> meter-status-kind; // 0 info, 1 ok, 2 warning, 3 error
+    in property <bool> mic-ok;
+    callback reset-clip();
+    callback weighting-changed(int);
+    callback calibrate-spl(string);
+    callback reset-spl-calibration();
+
+    // ---- Level check ----
+    in property <bool> noise-playing;
+    in property <string> noise-speaker: "Left";
+    in property <string> level-verdict;
+    in property <int> level-verdict-kind;
+    in property <bool> level-ok;
+    in property <[HintItem]> chain-hints;
+
+    // ---- Analysis options ----
+    in-out property <int> eq-plan-index;
+    in-out property <int> crossover-index: 2;
+    in-out property <bool> align-subs: true;
+    in-out property <int> mic-points-index;
+    in-out property <int> mic-spacing-index: 1;
+    in-out property <string> temperature;
+    in-out property <bool> pause-media: true;
+    in property <bool> media-supported;
+
+    // ---- Run state ----
+    in property <bool> busy;
+    in property <bool> measuring;
+    in property <float> progress;
+    in property <string> status-text: "Ready.";
+    in property <int> status-kind; // 0 info, 1 ok, 2 warning, 3 error
+    in property <bool> reanalysing;
+    in property <string> measure-title: "Measure Position 1";
+    in property <string> measure-detail;
+    in property <bool> sequence-active;
+    in property <string> sequence-prompt;
+    in property <[SpeakerItem]> moved-chips;
+    in property <bool> can-repeat;
+    in property <string> repeat-label;
+    in property <string> session-label;
+
+    // ---- Positions ----
+    in property <[PositionItem]> positions;
+    in-out property <int> selected-position: -1;
+    in property <int> best-index: -1;
+    in property <[string]> focus-options;
+    in-out property <int> focus-index;
+
+    // ---- Results ----
+    in property <string> result-title;
+    in-out property <string> current-note;
+    in property <float> position-score;
+    in property <float> position-sigma;
+    in property <bool> is-tied;
+    in property <bool> position-has-delta;
+    in property <float> position-delta;
+    in property <string> position-delta-ref;
+    in property <string> position-vs-best;
+    in property <bool> is-best;
+    in property <[PartItem]> parts;
+    in property <[SpeakerCard]> speaker-cards;
+    in property <[BestPick]> best-picks;
+    in property <string> combo-text;
+    in property <[HintItem]> general-hints;
+    in property <[HintItem]> change-hints;
+    in property <string> quality-line;
+    in property <bool> has-system;
+    in property <string> system-title;
+    in property <[string]> system-lines;
+    in property <[HintItem]> system-hints;
+    in property <[string]> alignment-lines;
+    in property <[SettingRow]> receiver-rows;
+    in property <bool> receiver-has-distance;
+
+    // ---- Room ----
+    in property <image> room-image;
+    in property <float> room-aspect: 0.75;
+    in-out property <string> room-w;
+    in-out property <string> room-l;
+    in-out property <string> room-h;
+    in property <bool> room-entered;
+    in property <[string]> place-options;
+    in-out property <int> place-index;
+    in property <[string]> map-options;
+    in-out property <int> map-index;
+    in property <string> room-text;
+    in property <bool> room-busy;
+    in property <[LegendItem]> room-legend;
+    callback room-dims-edited(string, string, string);
+    callback room-clicked(float, float);
+    callback place-changed(int);
+    callback map-changed(int);
+
+    // ---- Graph tabs & options ----
+    in-out property <int> view-index; // 0 full range, 1 bass
+    in-out property <int> smoothing-index: 2; // 1/3, 1/6, 1/12, 1/24
+    in-out property <bool> compare-best: true;
+    in-out property <int> graph-tab; // 0 response, 1 system, 2 ringing (time–frequency), 3 room
+    in-out property <int> target-mode: 1; // 0 off, 1 target curve, 2 preferred range
+    in-out property <int> bass-shelf-index: 4; // dB, 0..10
+    in property <[string]> tf-speakers;
+    in-out property <int> tf-speaker;
+    in-out property <bool> tf-normalize: true;
+    in-out property <bool> tf-gd-line: true;
+    in property <[string]> timing-notes;
+
+    // ---- Plot ----
+    in property <[Curve]> curves;
+    in property <string> grid-commands;
+    in property <[AxisTick]> x-ticks;
+    in property <[AxisTick]> y-ticks;
+    in property <[LegendItem]> legend;
+    in property <float> log-f-min: 1.30103;
+    in property <float> log-f-max: 4.30103;
+    in property <string> plot-caption;
+    in property <float> y-top: 0;
+    in property <float> y-bottom: -50;
+    in property <string> y-unit: "dB";
+    in property <image> heatmap;
+    in property <bool> show-heatmap;
+
+    callback refresh-devices();
+    callback input-selected(int);
+    callback output-selected(int);
+    callback load-calibration();
+    callback clear-calibration();
+    callback speaker-toggled(int, bool);
+    callback role-changed(int, int);
+    callback set-reference(int);
+    callback ref-distance-edited(string);
+    callback level-changed(float);
+    callback check-level();
+    callback check-chain();
+    callback analysis-changed();
+    callback temperature-edited(string);
+    callback measure();
+    callback repeat-position();
+    callback moved-toggled(int);
+    callback skip-points();
+    callback cancel();
+    callback select-position(int);
+    callback delete-position(int);
+    callback new-session();
+    callback open-session();
+    callback save-session();
+    callback focus-changed(int);
+    callback note-edited(string);
+    callback speaker-note-edited(int, string);
+    callback view-changed();
+    callback export-csv();
+
+    // ---- Column widths (from the window size, so they cannot feed back on themselves) ----
+    // Narrower Setup and Positions columns on small windows leave the results room to breathe.
+    property <bool> compact: root.width < 1360px;
+    property <length> setup-w: root.compact ? 296px : 318px;
+    property <length> positions-w: root.compact ? 256px : 300px;
+    property <length> results-w: root.width - root.setup-w - root.positions-w;
+    // The graph card's inner width (results minus 38px padding and the card's 28px) decides how
+    // many rows its controls need.
+    property <length> graph-inner-w: root.results-w - 66px;
+    property <int> graph-rows: root.graph-inner-w >= 970px ? 1 : root.graph-inner-w >= 640px ? 2 : 3;
+    // Share of the results height for the scores (top); the graph gets the rest. Draggable.
+    in-out property <float> results-split: 0.5;
+    callback results-split-changed();
+
+    property <color> status-color: root.status-kind == 3 ? Theme.red : root.status-kind == 2 ? Theme.amber : root.status-kind == 1 ? Theme.green : Theme.muted;
+    // Speaker chips on a position card wrap into a grid of chips at least 60 px wide;
+    // every card gets the height of the one with the most speakers.
+    in property <int> chip-max;
+    property <length> chip-area-w: list-area.width - 8px - 22px - 6px;
+    property <int> chip-rows: root.chip-max <= 0 ? 1 : Math.ceil(root.chip-max / Math.max(1, Math.floor((root.chip-area-w + 5px) / 65px)));
+    property <int> chip-cols: root.chip-max <= 0 ? 1 : Math.ceil(root.chip-max / root.chip-rows);
+    property <length> row-h: 102px + (root.chip-rows - 1) * 25px;
+    property <length> pitch: root.row-h + 8px;
+
+    // Scroll the position list so row `i` is fully visible (called from Rust after a measurement).
+    public function scroll-positions-to(i: int) {
+        if (i * root.pitch + plist.content-y < 0) {
+            plist.content-y = -i * root.pitch;
+        } else if (i * root.pitch + root.row-h + plist.content-y > plist.visible-height) {
+            plist.content-y = Math.min(0px, plist.visible-height - i * root.pitch - root.row-h - 6px);
+        }
+    }
+
+    property <int> note-focus-request;
+    public function focus-note() {
+        root.note-focus-request += 1;
+    }
+
+    // The best row is out of view above / below the visible part of the list.
+    property <bool> best-above: root.best-index >= 0 && root.positions.length > 1 && root.best-index * root.pitch + plist.content-y < -4px;
+    property <bool> best-below: root.best-index >= 0 && root.positions.length > 1 && !root.best-above && root.best-index * root.pitch + root.row-h + plist.content-y > plist.visible-height + 4px;
+
+    VerticalLayout {
+        TitleBar {
+            title: root.title;
+            version: root.version-label;
+            maximized: root.maximized;
+            theme-mode: root.theme-mode;
+            mode <=> root.app-mode;
+            mode-changed(m) => { root.app-mode-changed(m); }
+            cycle-theme => {
+                root.theme-mode = Math.mod(root.theme-mode + 1, 3);
+                root.theme-changed(root.theme-mode);
+            }
+            about => { about.show(); }
+            imperial: root.imperial;
+            toggle-units => {
+                root.imperial = !root.imperial;
+                root.units-changed(root.imperial);
+            }
+            minimize => { root.minimized = true; }
+            toggle-maximize => { root.maximized = !root.maximized; }
+            close => { root.close(); }
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+        // Placed explicitly (x, y, size), so the column widths, which follow the window width,
+        // never feed back into the window's own minimum size.
+        HorizontalLayout {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+
+
+            // ===================== 1. Setup =====================
+            Rectangle {
+                width: root.setup-w;
+                background: Theme.panel;
+                Rectangle {
+                    x: parent.width - 1px;
+                    width: 1px;
+                    background: Theme.line;
+                }
+                VerticalLayout {
+                setup-scroll := ScrollView {
+                    vertical-stretch: 1;
+                    content-width: self.visible-width;
+                    content-height: setup-col.preferred-height;
+                    setup-col := VerticalLayout {
+                        width: setup-scroll.visible-width;
+                        padding: 14px;
+                        spacing: 12px;
+
+                        HorizontalLayout {
+                            Overline {
+                                text: "SETUP";
+                                vertical-alignment: center;
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            GhostButton {
+                                text: "Refresh devices";
+                                enabled: !root.busy;
+                                clicked => { root.refresh-devices(); }
+                            }
+                        }
+
+                        // ---- Microphone ----
+                        Card {
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 10px;
+                                StepHeader {
+                                    number: 1;
+                                    title: "Microphone";
+                                    done: root.mic-ok;
+                                    tip: "Put the mic at your listening position, at ear height, pointing at the ceiling. The live meter below shows what it hears right now, so you can see that it is working before you measure.";
+                                }
+                                ComboBox {
+                                    model: root.input-devices;
+                                    current-index <=> root.input-index;
+                                    enabled: !root.busy;
+                                    selected => { root.input-selected(self.current-index); }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Rectangle {
+                                        width: 3px;
+                                        border-radius: 1.5px;
+                                        background: root.calibration-loaded ? Theme.green : Theme.amber;
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 2px;
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            Text {
+                                                text: root.calibration-loaded ? "Calibrated" : "No calibration file";
+                                                font-size: 12px;
+                                                font-weight: 650;
+                                                color: root.calibration-loaded ? Theme.green : Theme.amber;
+                                                vertical-alignment: center;
+                                            }
+                                            VerticalLayout {
+                                                alignment: center;
+                                                InfoTip {
+                                                    text: "A calibration file corrects the microphone's own frequency response. For a miniDSP UMIK-1/UMIK-2, download it from miniDSP with your mic's serial number and pick the 90° file (mic pointing at the ceiling). It also contains the mic's sensitivity, which lets the meter show real dB SPL. Without it, comparing positions still works.";
+                                                }
+                                            }
+                                            Rectangle { horizontal-stretch: 1; }
+                                            GhostButton {
+                                                text: root.calibration-loaded ? "Change…" : "Load…";
+                                                tint: Theme.accent;
+                                                enabled: !root.busy;
+                                                clicked => { root.load-calibration(); }
+                                            }
+                                            if root.calibration-loaded: GhostButton {
+                                                text: "Remove";
+                                                enabled: !root.busy;
+                                                clicked => { root.clear-calibration(); }
+                                            }
+                                        }
+                                        Text {
+                                            text: root.calibration-label;
+                                            font-size: 11px;
+                                            color: Theme.muted;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+
+                                // Live meter
+                                Rectangle {
+                                    border-radius: 10px;
+                                    background: Theme.sunken;
+                                    border-width: 1px;
+                                    border-color: root.meter-clip ? Theme.red.with-alpha(0.7) : Theme.line;
+                                    VerticalLayout {
+                                        padding: 10px;
+                                        spacing: 8px;
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            VerticalLayout {
+                                                alignment: center;
+                                                Rectangle {
+                                                    width: 7px;
+                                                    height: 7px;
+                                                    border-radius: 3.5px;
+                                                    background: root.meter-active ? Theme.green : Theme.faint;
+                                                }
+                                            }
+                                            Text {
+                                                text: root.meter-active ? "LIVE INPUT" : "INPUT";
+                                                font-size: 10px;
+                                                font-weight: 800;
+                                                letter-spacing: 0.8px;
+                                                color: Theme.muted;
+                                                vertical-alignment: center;
+                                            }
+                                            VerticalLayout {
+                                                alignment: center;
+                                                InfoTip {
+                                                    text: "What the microphone hears right now. The bar is the RMS level in dBFS (0 = digital full scale), the thin line is the recent peak. The dot on the right turns red if the signal clips and stays red until you click it.\n\nWith a calibrated UMIK (calibration file with a 'Sens Factor'), the big number is the sound pressure level in dB SPL with 1-second (slow) averaging; Z = unweighted, A = like hearing at low levels, C = nearly flat (often used for setting speaker levels). The SPL comes from the file's 'Sens Factor' the same way REW reads it for a UMIK, with the mic's input volume in your OS at 100%. If you have a trusted SPL meter (or a phone app you trust), use Calibrate SPL to match it; that is saved per microphone.";
+                                                }
+                                            }
+                                            Rectangle { horizontal-stretch: 1; }
+                                            if root.meter-has-spl || root.spl-editing: Segmented {
+                                                small: true;
+                                                width: 96px;
+                                                items: ["Z", "A", "C"];
+                                                tips: [
+                                                    "Z-weighting: unweighted (flat)",
+                                                    "A-weighting: follows hearing at low levels; used for background noise",
+                                                    "C-weighting: nearly flat; used for setting speaker levels",
+                                                ];
+                                                current <=> root.meter-weighting;
+                                                changed(i) => { root.weighting-changed(i); }
+                                            }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            Text {
+                                                text: root.meter-readout;
+                                                font-size: 30px;
+                                                font-weight: 750;
+                                                color: root.meter-clip ? Theme.red : Theme.text;
+                                                vertical-alignment: bottom;
+                                            }
+                                            VerticalLayout {
+                                                alignment: end;
+                                                padding-bottom: 5px;
+                                                Text {
+                                                    text: root.meter-unit;
+                                                    font-size: 12px;
+                                                    font-weight: 600;
+                                                    color: Theme.muted;
+                                                }
+                                            }
+                                            Rectangle { horizontal-stretch: 1; }
+                                        }
+                                        LevelMeter {
+                                            level-db: root.meter-level-db;
+                                            hold-db: root.meter-hold-db;
+                                            clipped: root.meter-clip;
+                                            active: root.meter-active;
+                                            show-zone: root.noise-playing;
+                                            reset-clip => { root.reset-clip(); }
+                                        }
+                                        if !root.spl-editing: HorizontalLayout {
+                                            spacing: 4px;
+                                            Text {
+                                                text: root.spl-user-calibrated ? "Your reference" : "";
+                                                font-size: 11px;
+                                                color: Theme.muted;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+                                            Rectangle { horizontal-stretch: 1; }
+                                            if root.spl-user-calibrated: GhostButton {
+                                                text: "Reset";
+                                                enabled: !root.busy;
+                                                clicked => { root.reset-spl-calibration(); }
+                                            }
+                                            GhostButton {
+                                                text: "Calibrate SPL…";
+                                                tint: Theme.accent;
+                                                enabled: root.spl-can-calibrate && !root.busy;
+                                                clicked => { root.spl-editing = true; }
+                                            }
+                                        }
+                                        if root.spl-editing: VerticalLayout {
+                                            spacing: 6px;
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                Text {
+                                                    text: "Reference meter reading (" + (root.meter-weighting == 1 ? "A" : root.meter-weighting == 2 ? "C" : "Z") + ", slow)";
+                                                    font-size: 11.5px;
+                                                    color: Theme.text;
+                                                    vertical-alignment: center;
+                                                    overflow: elide;
+                                                }
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    InfoTip {
+                                                        text: "Put a trusted SPL meter (or phone app) next to the mic, set it to the same weighting and slow (1 s) averaging, and type what it reads. Background noise or test noise both work. Saved per microphone.";
+                                                    }
+                                                }
+                                                Rectangle { horizontal-stretch: 1; }
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                spl-ref := LineEdit {
+                                                    width: 74px;
+                                                    placeholder-text: "e.g. 42.5";
+                                                    input-type: decimal;
+                                                    accepted(t) => {
+                                                        root.calibrate-spl(t);
+                                                        root.spl-editing = false;
+                                                    }
+                                                }
+                                                Text {
+                                                    text: "dB SPL";
+                                                    font-size: 12px;
+                                                    color: Theme.muted;
+                                                    vertical-alignment: center;
+                                                }
+                                                Rectangle { horizontal-stretch: 1; }
+                                                GhostButton {
+                                                    text: "Cancel";
+                                                    clicked => { root.spl-editing = false; }
+                                                }
+                                                GhostButton {
+                                                    text: "Set";
+                                                    tint: Theme.accent;
+                                                    clicked => {
+                                                        root.calibrate-spl(spl-ref.text);
+                                                        root.spl-editing = false;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if root.meter-status != "": Text {
+                                            text: root.meter-status;
+                                            font-size: 11px;
+                                            wrap: word-wrap;
+                                            color: root.meter-status-kind == 3 ? Theme.red : root.meter-status-kind == 2 ? Theme.amber : root.meter-status-kind == 1 ? Theme.green : Theme.muted;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // ---- Speakers ----
+                        Card {
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 10px;
+                                StepHeader {
+                                    number: 2;
+                                    title: "Speakers";
+                                    done: root.speakers.length > 0;
+                                    tip: "Choose the output your speakers are connected to and tick the ones to measure. Each ticked speaker is measured separately in one run and gets its own score, so you can move one speaker at a time and see which one improved.\n\nAll of them are then added together with their real timing to judge the bass as you hear it.\n\nSet each channel's role: subwoofers are judged on the bass only, and their delay, polarity and level are optimised against the mains. The REF speaker is the timing reference: all distances are measured relative to it. A subwoofer can never be the reference.";
+                                }
+                                ComboBox {
+                                    model: root.output-devices;
+                                    current-index <=> root.output-index;
+                                    enabled: !root.busy;
+                                    selected => { root.output-selected(self.current-index); }
+                                }
+                                for sp[i] in root.speakers: HorizontalLayout {
+                                    spacing: 6px;
+                                    SpeakerToggle {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        text: sp.name;
+                                        tint: sp.color;
+                                        checked: sp.checked;
+                                        is-ref: sp.is-ref;
+                                        enabled: !root.busy;
+                                        toggled => { root.speaker-toggled(i, !sp.checked); }
+                                    }
+                                    ComboBox {
+                                        width: root.compact ? 100px : 108px;
+                                        model: root.role-names;
+                                        current-index: sp.role-index;
+                                        enabled: !root.busy;
+                                        selected => { root.role-changed(i, self.current-index); }
+                                    }
+                                    Rectangle {
+                                        width: 38px;
+                                        if !sp.is-ref && sp.role-index != 3: GhostButton {
+                                            text: "REF";
+                                            enabled: !root.busy;
+                                            clicked => { root.set-reference(i); }
+                                        }
+                                    }
+                                }
+                                for w in root.setup-warnings: HintLine {
+                                    kind: w.kind;
+                                    text: w.text;
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    Text {
+                                        text: "REF speaker distance";
+                                        font-size: 12px;
+                                        color: Theme.text;
+                                        vertical-alignment: center;
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        InfoTip {
+                                            text: "Optional. Measure with a tape the straight-line distance from the microphone tip to the front of the REF speaker (its tweeter), in metres, e.g. 2.45.\n\nWhy: the app measures arrival-time differences very precisely (to a few mm), but not the absolute distance, because USB mics and sound cards add unknown delays. With this one known distance every speaker's absolute distance is shown (e.g. 'Right: 2.51 m'). Leave it empty if you only care whether left and right are equally far away; that works without it.";
+                                        }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    LineEdit {
+                                        width: 74px;
+                                        text <=> root.ref-distance;
+                                        placeholder-text: "e.g. 2.45";
+                                        input-type: decimal;
+                                        enabled: !root.busy;
+                                        edited(t) => { root.ref-distance-edited(t); }
+                                    }
+                                    Text {
+                                        text: "m";
+                                        font-size: 12px;
+                                        color: Theme.muted;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        // ---- Level ----
+                        Card {
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 10px;
+                                StepHeader {
+                                    number: 3;
+                                    title: "Set the volume";
+                                    done: root.level-ok;
+                                    tip: "Play test noise and turn your amplifier's volume knob until the meter sits in the green zone, roughly as loud as you normally listen (about 75–85 dB SPL). Louder gives cleaner results; the meter's red dot warns you if it is too loud.";
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        text: "Test signal";
+                                        font-size: 12px;
+                                        color: Theme.text;
+                                        vertical-alignment: center;
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        InfoTip {
+                                            text: "Digital level of the sweeps and the test noise. Leave it at about −15 dBFS and set the loudness with your amplifier's volume knob instead. Lower it only if your speakers or amplifier distort.";
+                                        }
+                                    }
+                                    Slider {
+                                        horizontal-stretch: 1;
+                                        minimum: -40;
+                                        maximum: -3;
+                                        step: 1;
+                                        value <=> root.level-db;
+                                        enabled: !root.busy;
+                                        released(v) => { root.level-changed(v); }
+                                    }
+                                    Text {
+                                        text: Math.round(root.level-db) + " dBFS";
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        color: Theme.muted;
+                                        vertical-alignment: center;
+                                        min-width: 56px;
+                                        horizontal-alignment: right;
+                                    }
+                                }
+                                SecondaryButton {
+                                    text: root.noise-playing ? "Stop test noise" : "Play test noise on " + root.noise-speaker;
+                                    active: root.noise-playing;
+                                    enabled: !root.measuring && !root.reanalysing && root.speakers.length > 0;
+                                    clicked => { root.check-level(); }
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    GhostButton {
+                                        text: "Check signal chain";
+                                        tint: Theme.accent;
+                                        enabled: !root.busy;
+                                        clicked => { root.check-chain(); }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        InfoTip {
+                                            text: "Plays the same sweep at three levels (0, −10, −20 dB) on the REF speaker and checks that the response is identical apart from the level. It catches what would silently ruin comparisons: loudness compensation or Dynamic EQ in a receiver (bass rises at low volume), automatic gain control in the mic or the OS, compression, and distortion. About 15 seconds.";
+                                        }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                                for h in root.chain-hints: HintLine {
+                                    kind: h.kind;
+                                    text: h.text;
+                                }
+                                if root.level-verdict != "": HorizontalLayout {
+                                    spacing: 7px;
+                                    VerticalLayout {
+                                        alignment: start;
+                                        padding-top: 4px;
+                                        Rectangle {
+                                            width: 8px;
+                                            height: 8px;
+                                            border-radius: 4px;
+                                            background: root.level-verdict-kind == 3 ? Theme.red : root.level-verdict-kind == 2 ? Theme.amber : root.level-verdict-kind == 1 ? Theme.green : Theme.muted;
+                                        }
+                                    }
+                                    Text {
+                                        text: root.level-verdict;
+                                        font-size: 12px;
+                                        wrap: word-wrap;
+                                        horizontal-stretch: 1;
+                                        color: Theme.text;
+                                    }
+                                }
+                            }
+                        }
+                        // ---- How to judge ----
+                        Card {
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 9px;
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    Overline {
+                                        text: "HOW TO JUDGE";
+                                        vertical-alignment: center;
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                                OptionRow {
+                                    label: "Room EQ afterwards";
+                                    tip: "Will you correct the room with EQ (Dirac, Audyssey, REW + a DSP…) after placing the speakers? EQ can pull down peaks but cannot fill dips: a cancellation is missing energy, and boosting it only wastes amplifier power. With 'Cuts only' or 'Full EQ', narrow bass peaks count less and dips count fully, so placement fixes what EQ cannot.";
+                                    ComboBox {
+                                        width: 112px;
+                                        model: ["None", "Cuts only", "Full EQ"];
+                                        current-index <=> root.eq-plan-index;
+                                        enabled: !root.busy;
+                                        selected => { root.analysis-changed(); }
+                                    }
+                                }
+                                if root.has-sub: OptionRow {
+                                    label: "Crossover";
+                                    tip: "Where the subwoofer takes over from the main speakers. If your amplifier, receiver or the sub's own knob already filters the signal before the sweep reaches the speakers, choose 'In the chain'; otherwise the app applies a 4th-order (LR24) crossover to the measurements, exactly as bass management would, before adding them up.";
+                                    ComboBox {
+                                        width: 112px;
+                                        model: ["In the chain", "60 Hz", "80 Hz", "100 Hz", "120 Hz"];
+                                        current-index <=> root.crossover-index;
+                                        enabled: !root.busy;
+                                        selected => { root.analysis-changed(); }
+                                    }
+                                }
+                                if root.has-sub: HorizontalLayout {
+                                    spacing: 6px;
+                                    CheckToggle {
+                                        text: "Optimise sub delay, polarity & level";
+                                        checked <=> root.align-subs;
+                                        toggled => { root.analysis-changed(); }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        InfoTip {
+                                            text: "A subwoofer's best spot depends on its settings: the same place can cancel at the crossover with one delay and add up with another. With this on, every position is judged with the delay (±12 ms), polarity and level that make the subwoofer and the mains add up most smoothly across the listening area, and the results tell you those settings. Turn it off to judge the settings as they are.";
+                                        }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                                OptionRow {
+                                    label: "Listening area";
+                                    tip: "Bass changes a lot within a few centimetres. Measuring only at one spot can crown a placement that is great exactly there and poor 20 cm away. With 3 or 5 points, each position is measured at the seat and next to it (you move the mic when asked), and the bass is judged on the average and the seat-to-seat consistency. Positions are always compared on the points they all share.";
+                                    Segmented {
+                                        small: true;
+                                        width: 150px;
+                                        items: ["Seat", "3 points", "5 points"];
+                                        tips: ["Measure at the seat only", "The seat and two points beside it", "The seat and four points around it"];
+                                        current <=> root.mic-points-index;
+                                        changed => { root.analysis-changed(); }
+                                    }
+                                }
+                                if root.mic-points-index > 0: OptionRow {
+                                    label: "Point spacing";
+                                    tip: "How far the extra mic points are from the seat: about the size of your head movements and the people next to you. 30 cm suits a single seat; 45 cm a sofa.";
+                                    ComboBox {
+                                        width: 112px;
+                                        model: ["20 cm", "30 cm", "45 cm"];
+                                        current-index <=> root.mic-spacing-index;
+                                        enabled: !root.busy;
+                                        selected => { root.analysis-changed(); }
+                                    }
+                                }
+                                OptionRow {
+                                    label: "Room temperature";
+                                    tip: "Sound travels 0.6 m/s faster per °C. Distances computed from arrival times use it (20 °C if empty); it matters for absolute distances to a few mm, not for comparing positions measured the same day.";
+                                    LineEdit {
+                                        width: 62px;
+                                        text <=> root.temperature;
+                                        placeholder-text: "20";
+                                        input-type: decimal;
+                                        enabled: !root.busy;
+                                        edited(t) => { root.temperature-edited(t); }
+                                    }
+                                    Text {
+                                        text: "°C";
+                                        font-size: 12px;
+                                        color: Theme.muted;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                if root.media-supported: HorizontalLayout {
+                                    spacing: 6px;
+                                    CheckToggle {
+                                        text: "Pause music while measuring";
+                                        checked <=> root.pause-media;
+                                        toggled => { root.analysis-changed(); }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        InfoTip {
+                                            text: "Pauses whatever is playing in other apps that expose media controls (Spotify, a browser, Windows Media Player, Apple Music, MPRIS players on Linux…) before a measurement or the test noise, and resumes exactly those players afterwards — not ones you paused yourself. With several mic points they stay paused until the last point.";
+                                        }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ---- Measure (always visible, below the scrolling setup) ----
+                Rectangle {
+                    height: 1px;
+                    background: Theme.line;
+                }
+                VerticalLayout {
+                        padding: 14px;
+                        padding-top: 12px;
+                        vertical-stretch: 0;
+                        spacing: 8px;
+                        if root.sequence-active && !root.measuring: Rectangle {
+                            border-radius: 10px;
+                            background: Theme.accent-soft;
+                            border-width: 1px;
+                            border-color: Theme.accent.with-alpha(0.5);
+                            HorizontalLayout {
+                                padding: 10px;
+                                spacing: 8px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: root.sequence-prompt;
+                                    font-size: 12.5px;
+                                    font-weight: 600;
+                                    wrap: word-wrap;
+                                    color: Theme.text;
+                                }
+                            }
+                        }
+                        if root.moved-chips.length > 0 && !root.measuring: VerticalLayout {
+                            spacing: 6px;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Text {
+                                    text: "What did you move?";
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    color: Theme.text;
+                                    vertical-alignment: center;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    InfoTip {
+                                        text: "Optional but valuable. Tick the speakers you moved since the last position. The ones you did not move then serve as a fixed reference: if they suddenly measure differently, the microphone moved (and the comparison would be unfair), and the moved speakers' change in distance is measured against them to the millimetre. In the demo, ticking moves the simulated speakers.";
+                                    }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            Rectangle {
+                                height: Math.ceil(root.moved-chips.length / 4) * 30px - 4px;
+                                for m[k] in root.moved-chips: Rectangle {
+                                    x: Math.mod(k, 4) * (parent.width / 4);
+                                    y: Math.floor(k / 4) * 30px;
+                                    width: parent.width / 4 - 5px;
+                                    height: 26px;
+                                    border-radius: 13px;
+                                    background: m.checked ? m.color.with-alpha(Theme.dark ? 0.3 : 0.16) : mt.has-hover ? Theme.card-hover : Theme.card;
+                                    border-width: 1px;
+                                    border-color: m.checked ? m.color : Theme.line-strong;
+                                    Text {
+                                        text: (m.checked ? "✓ " : "") + m.name;
+                                        font-size: 11.5px;
+                                        font-weight: m.checked ? 700 : 500;
+                                        color: Theme.text;
+                                    }
+                                    mt := TouchArea {
+                                        mouse-cursor: pointer;
+                                        enabled: !root.busy;
+                                        clicked => { root.moved-toggled(m.role-index); }
+                                    }
+                                }
+                            }
+                        }
+                        BigButton {
+                            text: root.measuring ? "Measuring… keep the room quiet" : root.reanalysing ? "Re-analysing…" : root.measure-title;
+                            subtext: root.measuring ? Math.round(root.progress * 100) + "%" : root.measure-detail;
+                            enabled: (!root.busy || root.measuring) && !root.noise-playing;
+                            running: root.measuring;
+                            progress: root.progress;
+                            clicked => {
+                                if (!root.measuring) {
+                                    root.measure();
+                                }
+                            }
+                        }
+                        if root.measuring: HorizontalLayout {
+                            alignment: center;
+                            GhostButton {
+                                text: "Cancel";
+                                clicked => { root.cancel(); }
+                            }
+                        }
+                        if !root.measuring && (root.sequence-active || root.can-repeat): HorizontalLayout {
+                            spacing: 6px;
+                            if root.sequence-active: GhostButton {
+                                text: "Skip remaining points";
+                                enabled: !root.busy;
+                                clicked => { root.skip-points(); }
+                            }
+                            if root.can-repeat: GhostButton {
+                                text: root.repeat-label;
+                                tint: Theme.accent;
+                                enabled: !root.busy && !root.noise-playing;
+                                clicked => { root.repeat-position(); }
+                            }
+                            if root.can-repeat: VerticalLayout {
+                                alignment: center;
+                                InfoTip {
+                                    text: "Measure the selected position again without touching anything. Each repeat averages the noise down, and the difference between takes tells the app how much scores wobble by themselves, so it can say whether one position is really better or just lucky.";
+                                }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        if root.status-text != "": Text {
+                            text: root.status-text;
+                            wrap: word-wrap;
+                            font-size: 12px;
+                            color: root.status-color;
+                        }
+                    }
+                }
+            }
+
+            // ===================== 2. Positions =====================
+            Rectangle {
+                width: root.positions-w;
+                background: Theme.panel;
+                Rectangle {
+                    x: parent.width - 1px;
+                    width: 1px;
+                    background: Theme.line;
+                }
+                VerticalLayout {
+                    padding: 14px;
+                    padding-right: 12px;
+                    spacing: 10px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Overline {
+                            text: "POSITIONS" + (root.positions.length > 0 ? "  ·  " + root.positions.length : "");
+                            vertical-alignment: center;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            InfoTip {
+                                text: "Every measurement is a position, newest at the bottom, saved automatically. Ring: placement score (0–100) with its uncertainty (±) and the probability it is the best; TIE: too close to call. Chips: each speaker's own score and its change since it was last measured (▲ better, ▼ worse). The crown marks the best position; it stays pinned in view. Click a position for its details.";
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        IconButton {
+                            // Folder.
+                            icon: "M 1.5 12.5 L 1.5 3.5 L 6 3.5 L 7.5 5 L 14.5 5 L 14.5 12.5 Z";
+                            tip: "Open a session (.sphs)";
+                            enabled: !root.busy;
+                            clicked => { root.open-session(); }
+                        }
+                        if root.positions.length > 0: IconButton {
+                            // Floppy disk.
+                            icon: "M 2.5 2.5 L 11.5 2.5 L 13.5 4.5 L 13.5 13.5 L 2.5 13.5 Z M 5 2.5 L 5 6 L 10.5 6 L 10.5 2.5 M 5 13.5 L 5 9.5 L 11 9.5 L 11 13.5";
+                            tip: "Save the session as a file (.sphs)";
+                            enabled: !root.busy;
+                            clicked => { root.save-session(); }
+                        }
+                        if root.positions.length > 0: IconButton {
+                            // New document.
+                            icon: "M 3.5 1.5 L 9.5 1.5 L 12.5 4.5 L 12.5 14.5 L 3.5 14.5 Z M 9.5 1.5 L 9.5 4.5 L 12.5 4.5 M 8 7.5 L 8 12 M 5.75 9.75 L 10.25 9.75";
+                            tip: "Start a new session";
+                            enabled: !root.busy;
+                            clicked => { root.new-session(); }
+                        }
+                    }
+                    if root.session-label != "": HorizontalLayout {
+                        spacing: 6px;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.session-label;
+                            font-size: 11px;
+                            color: Theme.faint;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+                        GhostButton {
+                            text: "Export CSV…";
+                            clicked => { root.export-csv(); }
+                        }
+                    }
+                    if root.focus-options.length > 2: HorizontalLayout {
+                        spacing: 6px;
+                        if root.focus-options.length <= 4: Segmented {
+                            horizontal-stretch: 1;
+                            small: true;
+                            items: root.focus-options;
+                            current <=> root.focus-index;
+                            changed(i) => { root.focus-changed(i); }
+                        }
+                        if root.focus-options.length > 4: ComboBox {
+                            horizontal-stretch: 1;
+                            model: root.focus-options;
+                            current-index <=> root.focus-index;
+                            selected => { root.focus-changed(self.current-index); }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            InfoTip {
+                                text: "Rank by the whole position (all speakers + left/right symmetry) or by one speaker. Speakers are measured one at a time, so the best place for Left can come from a different position than the best place for Right.";
+                            }
+                        }
+                    }
+
+                    list-area := Rectangle {
+                        vertical-stretch: 1;
+                        plist := ScrollView {
+                            width: 100%;
+                            height: 100%;
+                            vertical-stretch: 1;
+                            content-width: self.visible-width;
+                            content-height: root.positions.length * root.pitch;
+                            for p[i] in root.positions: PositionRow {
+                                x: 0;
+                                y: i * root.pitch;
+                                width: plist.visible-width - 8px;
+                                height: root.row-h;
+                                chip-cols: root.chip-cols;
+                                item: p;
+                                selected: i == root.selected-position;
+                                can-delete: !root.busy;
+                                clicked => { root.select-position(i); }
+                                delete => { root.delete-position(i); }
+                            }
+                            if root.positions.length == 0: VerticalLayout {
+                                width: plist.visible-width - 8px;
+                                padding-top: 40px;
+                                spacing: 10px;
+                                alignment: start;
+                                HorizontalLayout {
+                                    alignment: center;
+                                    ScoreRing {
+                                        size: 64px;
+                                        thickness: 6px;
+                                        empty: true;
+                                    }
+                                }
+                                Text {
+                                    text: "No positions yet";
+                                    font-size: 14px;
+                                    font-weight: 700;
+                                    color: Theme.text;
+                                    horizontal-alignment: center;
+                                }
+                                Text {
+                                    text: "Each measurement appears here with its score.";
+                                    font-size: 12px;
+                                    color: Theme.muted;
+                                    wrap: word-wrap;
+                                    horizontal-alignment: center;
+                                }
+                            }
+                        }
+
+                        // The best position, pinned over the list while it is scrolled out of view.
+                        if root.best-above: Rectangle {
+                            y: 0;
+                            height: root.row-h + 14px;
+                            width: parent.width - 8px;
+                            x: 0;
+                            background: @linear-gradient(180deg, Theme.panel 0%, Theme.panel 85%, Theme.panel.with-alpha(0) 100%);
+                            PositionRow {
+                                y: 0;
+                                width: parent.width;
+                                height: root.row-h;
+                                chip-cols: root.chip-cols;
+                                item: root.positions[root.best-index];
+                                selected: root.best-index == root.selected-position;
+                                pinned: true;
+                                clicked => {
+                                    root.select-position(root.best-index);
+                                    root.scroll-positions-to(root.best-index);
+                                }
+                            }
+                        }
+                        if root.best-below: Rectangle {
+                            y: parent.height - self.height;
+                            height: root.row-h + 14px;
+                            width: parent.width - 8px;
+                            x: 0;
+                            background: @linear-gradient(0deg, Theme.panel 0%, Theme.panel 85%, Theme.panel.with-alpha(0) 100%);
+                            PositionRow {
+                                y: 14px;
+                                width: parent.width;
+                                height: root.row-h;
+                                chip-cols: root.chip-cols;
+                                item: root.positions[root.best-index];
+                                selected: root.best-index == root.selected-position;
+                                pinned: true;
+                                clicked => {
+                                    root.select-position(root.best-index);
+                                    root.scroll-positions-to(root.best-index);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ===================== 3. Results =====================
+            if root.positions.length == 0: Rectangle {
+                horizontal-stretch: 1;
+                VerticalLayout {
+                    alignment: center;
+                    HorizontalLayout {
+                        alignment: center;
+                        Card {
+                            width: Math.min(540px, root.results-w - 36px);
+                            VerticalLayout {
+                                padding: 24px;
+                                spacing: 16px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        text: "Measure speaker positions";
+                                        font-size: 22px;
+                                        font-weight: 750;
+                                        wrap: word-wrap;
+                                        color: Theme.text;
+                                        vertical-alignment: center;
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        InfoTip {
+                                            text: "Each placement is judged as you hear it: all speakers and subwoofers added together with their real timing, across your listening area. Score parts: bass smoothness and decay, bass level, early reflections, tonal balance and stereo image. Every score has an uncertainty, so placements too close to call are marked as a tie. Sessions are saved automatically.";
+                                        }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                                Text {
+                                    text: "Measure, move a speaker 10–30 cm, measure again. The best placement is marked.";
+                                    font-size: 13px;
+                                    wrap: word-wrap;
+                                    color: Theme.muted;
+                                }
+                                for step[i] in [
+                                    { t: "Place the microphone", d: "Listening position, ear height, pointing at the ceiling." },
+                                    { t: "Choose the speakers", d: "Output device and channels, in Setup." },
+                                    { t: "Set the volume", d: "Test noise into the meter's green zone." },
+                                    { t: "Measure, move, repeat", d: "Note each placement to find it again." },
+                                ]: HorizontalLayout {
+                                    spacing: 12px;
+                                    VerticalLayout {
+                                        alignment: start;
+                                        Rectangle {
+                                            width: 26px;
+                                            height: 26px;
+                                            border-radius: 13px;
+                                            background: Theme.accent-soft;
+                                            Text {
+                                                text: i + 1;
+                                                font-size: 12px;
+                                                font-weight: 800;
+                                                color: Theme.accent;
+                                            }
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        spacing: 2px;
+                                        horizontal-stretch: 1;
+                                        Text {
+                                            text: step.t;
+                                            font-size: 13.5px;
+                                            font-weight: 700;
+                                            color: Theme.text;
+                                        }
+                                        Text {
+                                            text: step.d;
+                                            font-size: 12.5px;
+                                            wrap: word-wrap;
+                                            color: Theme.muted;
+                                        }
+                                    }
+                                }
+                                Rectangle {
+                                    border-radius: 8px;
+                                    background: Theme.accent-soft;
+                                    HorizontalLayout {
+                                        padding: 10px;
+                                        Text {
+                                            text: "No hardware: choose the Demo microphone and Demo speakers (simulated room).";
+                                            font-size: 12px;
+                                            wrap: word-wrap;
+                                            color: Theme.text;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Scores on top (they scroll), the graph below (always in view, wide like a normal graph),
+            // with a draggable divider between them. Placed explicitly (y / height), so the split
+            // never feeds back into the window's own size.
+            if root.positions.length > 0: results-area := Rectangle {
+              horizontal-stretch: 1;
+              // At least 160px of scores, and enough graph for its toolbar rows and a 160px plot.
+              property <length> graph-min: root.graph-rows >= 3 ? 330px : 300px;
+              property <length> top-h: Math.max(160px, Math.min(self.height - self.graph-min, self.height * root.results-split));
+              results := ScrollView {
+                // Below this width the breakdown moves under the score and speaker cards stack.
+                // Decided from the window width (not visible-width) so it cannot feed back on itself.
+                property <bool> wide: root.results-w >= 842px;
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: results-area.top-h;
+                content-width: Math.max(self.visible-width, res-col.min-width);
+                content-height: res-col.preferred-height;
+                res-col := VerticalLayout {
+                    width: Math.max(results.visible-width, self.min-width);
+                    padding: 18px;
+                    padding-right: 20px;
+                    spacing: 14px;
+
+                    // ---- Hero: score + breakdown ----
+                    Card {
+                        border-color: root.is-best ? Theme.gold.with-alpha(0.7) : Theme.line;
+                        VerticalLayout {
+                        HorizontalLayout {
+                            padding: 18px;
+                            spacing: 18px;
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 6px;
+                                ScoreRing {
+                                    size: root.compact ? 88px : 116px;
+                                    thickness: root.compact ? 9px : 11px;
+                                    value: root.position-score;
+                                    caption: root.position-sigma > 0 ? "± " + Math.round(root.position-sigma * 10) / 10 : "of 100";
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 9px;
+                                alignment: start;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    if root.is-best: VerticalLayout {
+                                        alignment: center;
+                                        Crown { width: 22px; height: 22px; }
+                                    }
+                                    Text {
+                                        text: root.result-title;
+                                        font-size: 22px;
+                                        font-weight: 750;
+                                        color: Theme.text;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    if root.is-best: VerticalLayout {
+                                        alignment: center;
+                                        Badge { text: root.is-tied ? "LEADS · TIE" : "BEST SO FAR"; tint: Theme.gold; }
+                                    }
+                                    if root.is-tied && !root.is-best: VerticalLayout {
+                                        alignment: center;
+                                        Badge { text: "TIE"; tint: Theme.gold; }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    if root.position-has-delta: Delta {
+                                        value: root.position-delta;
+                                        large: true;
+                                    }
+                                    if root.position-delta-ref != "": Text {
+                                        text: root.position-delta-ref;
+                                        font-size: 12.5px;
+                                        color: Theme.muted;
+                                        vertical-alignment: center;
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                                if root.position-vs-best != "": Text {
+                                    text: root.position-vs-best;
+                                    font-size: 12.5px;
+                                    color: Theme.muted;
+                                    wrap: word-wrap;
+                                }
+                                NoteField {
+                                    focus-request: root.note-focus-request;
+                                    text <=> root.current-note;
+                                    placeholder: "Describe this placement, e.g. \"both 30 cm further from the front wall, toe-in 10°\"";
+                                    edited(t) => { root.note-edited(t); }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        text: "Preference curve";
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        color: Theme.text;
+                                        vertical-alignment: center;
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        InfoTip {
+                                            text: "The in-room response the score aims for: a Harman-style target, gently falling toward the treble, with a bass shelf. The Bass level and Tonal balance parts measure how close each position gets to it; changing it re-scores every position.\n\nBass shelf: +4 dB is typical; +6 to +8 dB for more bass.";
+                                        }
+                                    }
+                                    ComboBox {
+                                        width: 150px;
+                                        model: ["Bass shelf +0 dB", "Bass shelf +1 dB", "Bass shelf +2 dB", "Bass shelf +3 dB", "Bass shelf +4 dB", "Bass shelf +5 dB", "Bass shelf +6 dB", "Bass shelf +7 dB", "Bass shelf +8 dB", "Bass shelf +9 dB", "Bass shelf +10 dB"];
+                                        current-index <=> root.bass-shelf-index;
+                                        selected => { root.view-changed(); }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+                            if results.wide: Rectangle {
+                                width: 1px;
+                                background: Theme.line;
+                            }
+                            if results.wide: WhyScore {
+                                width: 256px;
+                                parts: root.parts;
+                            }
+                        }
+                        if !results.wide: Rectangle {
+                            height: 1px;
+                            background: Theme.line;
+                        }
+                        if !results.wide: WhyScore {
+                            padding: 18px;
+                            parts: root.parts;
+                        }
+                        }
+                    }
+
+                    // ---- What changed since the previous placement ----
+                    if root.change-hints.length > 0: Card {
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 8px;
+                            Overline { text: "WHAT CHANGED"; }
+                            for h in root.change-hints: HintLine {
+                                kind: h.kind;
+                                text: h.text;
+                            }
+                        }
+                    }
+
+                    // ---- The bass system as heard ----
+                    if root.has-system: Card {
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 8px;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Overline {
+                                    text: "BASS AS YOU HEAR IT";
+                                    vertical-alignment: center;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    InfoTip {
+                                        text: "Below about 300 Hz your ears hear the sum of every speaker that plays bass, not each one alone. Two speakers that each measure fine can cancel each other at the seat. These numbers come from adding the measured speakers with their real arrival times (and your crossover), exactly as they play together. The System graph shows the curve.";
+                                    }
+                                }
+                                Text {
+                                    text: root.system-title;
+                                    font-size: 12px;
+                                    font-weight: 650;
+                                    color: Theme.muted;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            for l in root.system-lines: Text {
+                                text: l;
+                                font-size: 12.5px;
+                                color: Theme.text;
+                                wrap: word-wrap;
+                            }
+                            if root.alignment-lines.length > 0: Rectangle {
+                                border-radius: 9px;
+                                background: Theme.accent-soft;
+                                VerticalLayout {
+                                    padding: 10px;
+                                    spacing: 5px;
+                                    Text {
+                                        text: "Subwoofer settings for this placement";
+                                        font-size: 12px;
+                                        font-weight: 700;
+                                        color: Theme.text;
+                                    }
+                                    for a in root.alignment-lines: Text {
+                                        text: a;
+                                        font-size: 12px;
+                                        wrap: word-wrap;
+                                        color: Theme.text;
+                                    }
+                                }
+                            }
+                            for h in root.system-hints: HintLine {
+                                kind: h.kind;
+                                text: h.text;
+                            }
+                        }
+                    }
+
+                    // ---- Receiver settings ----
+                    if root.receiver-rows.length > 0: Card {
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 6px;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Overline {
+                                    text: "AMPLIFIER / RECEIVER SETTINGS";
+                                    vertical-alignment: center;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    InfoTip {
+                                        text: "What to enter in a receiver or DSP so every speaker arrives at the same time and level at the seat. Distance: from the mic to each speaker (needs the REF distance typed in Setup, or carried over from an earlier position). Delay: the extra delay each speaker needs. Trim: the level change. For a subwoofer, use the delay and level from 'Subwoofer settings' above instead: they are tuned for the crossover, not for the arrival of the first sound.";
+                                    }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: "Speaker"; horizontal-stretch: 1; font-size: 11px; color: Theme.faint; }
+                                if root.receiver-has-distance: Text { text: "Distance"; width: 80px; font-size: 11px; color: Theme.faint; horizontal-alignment: right; }
+                                Text { text: "Delay"; width: 80px; font-size: 11px; color: Theme.faint; horizontal-alignment: right; }
+                                Text { text: "Trim"; width: 70px; font-size: 11px; color: Theme.faint; horizontal-alignment: right; }
+                            }
+                            for row in root.receiver-rows: HorizontalLayout {
+                                spacing: 8px;
+                                HorizontalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 6px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            width: 8px;
+                                            height: 8px;
+                                            border-radius: 4px;
+                                            background: row.color;
+                                        }
+                                    }
+                                    Text {
+                                        text: row.label;
+                                        font-size: 12.5px;
+                                        color: Theme.text;
+                                        overflow: elide;
+                                    }
+                                }
+                                if root.receiver-has-distance: Text { text: row.distance; width: 80px; font-size: 12.5px; color: Theme.text; horizontal-alignment: right; }
+                                Text { text: row.delay; width: 80px; font-size: 12.5px; color: Theme.text; horizontal-alignment: right; }
+                                Text { text: row.trim; width: 70px; font-size: 12.5px; color: Theme.text; horizontal-alignment: right; }
+                            }
+                        }
+                    }
+
+                    // ---- Best of each speaker ----
+                    if root.best-picks.length > 0: Rectangle {
+                        border-radius: 12px;
+                        background: Theme.gold.with-alpha(Theme.dark ? 0.1 : 0.09);
+                        border-width: 1px;
+                        border-color: Theme.gold.with-alpha(0.55);
+                        HorizontalLayout {
+                            padding: 14px;
+                            spacing: 12px;
+                            VerticalLayout {
+                                alignment: start;
+                                Crown { width: 22px; height: 22px; }
+                            }
+                            VerticalLayout {
+                                spacing: 8px;
+                                horizontal-stretch: 1;
+                                Text {
+                                    text: "Best of each speaker";
+                                    font-size: 13.5px;
+                                    font-weight: 750;
+                                    color: Theme.text;
+                                }
+                                Text {
+                                    text: root.combo-text;
+                                    font-size: 12.5px;
+                                    wrap: word-wrap;
+                                    color: Theme.text;
+                                }
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    for b in root.best-picks: Rectangle {
+                                        height: 28px;
+                                        width: pick-row.preferred-width;
+                                        border-radius: 14px;
+                                        background: pick-touch.has-hover ? Theme.card-hover : Theme.card;
+                                        border-width: 1px;
+                                        border-color: b.color.with-alpha(0.6);
+                                        pick-row := HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 12px;
+                                            spacing: 6px;
+                                            VerticalLayout {
+                                                alignment: center;
+                                                Rectangle {
+                                                    width: 8px;
+                                                    height: 8px;
+                                                    border-radius: 4px;
+                                                    background: b.color;
+                                                }
+                                            }
+                                            Text {
+                                                text: b.label + "  →  " + b.position + "  (" + Math.round(b.score) + ")";
+                                                font-size: 12px;
+                                                font-weight: 650;
+                                                color: Theme.text;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                        pick-touch := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.select-position(b.index);
+                                                root.scroll-positions-to(b.index);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ---- One card per speaker ----
+                    if root.speaker-cards.length <= 2 && results.wide: HorizontalLayout {
+                        spacing: 14px;
+                        for c in root.speaker-cards: SpeakerPanel {
+                            horizontal-stretch: 1;
+                            card: c;
+                            busy: root.busy;
+                            note-edited(ch, t) => { root.speaker-note-edited(ch, t); }
+                            select-position(i) => {
+                                root.select-position(i);
+                                root.scroll-positions-to(i);
+                            }
+                        }
+                    }
+                    if root.speaker-cards.length > 2 || !results.wide: VerticalLayout {
+                        spacing: 14px;
+                        for c in root.speaker-cards: SpeakerPanel {
+                            card: c;
+                            busy: root.busy;
+                            note-edited(ch, t) => { root.speaker-note-edited(ch, t); }
+                            select-position(i) => {
+                                root.select-position(i);
+                                root.scroll-positions-to(i);
+                            }
+                        }
+                    }
+
+                    // ---- Pair / quality ----
+                    if root.general-hints.length > 0 || root.quality-line != "": Card {
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 9px;
+                            Overline { text: "PAIRS, CHAIN & MEASUREMENT QUALITY"; }
+                            for h in root.general-hints: HintLine {
+                                kind: h.kind;
+                                text: h.text;
+                            }
+                            if root.quality-line != "": Text {
+                                text: root.quality-line;
+                                wrap: word-wrap;
+                                font-size: 11px;
+                                color: Theme.faint;
+                            }
+                        }
+                    }
+                }
+              }
+
+              // ---- Divider: drag to give the scores or the graph more room ----
+              Rectangle {
+                y: results-area.top-h;
+                width: parent.width;
+                height: 12px;
+                Rectangle {
+                    x: 18px;
+                    y: 5px;
+                    width: parent.width - 38px;
+                    height: 1px;
+                    background: Theme.line;
+                }
+                Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    y: 3px;
+                    width: 44px;
+                    height: 5px;
+                    border-radius: 2.5px;
+                    background: split-touch.pressed || split-touch.has-hover ? Theme.accent : Theme.faint;
+                }
+                split-touch := TouchArea {
+                    mouse-cursor: row-resize;
+                    moved => {
+                        if (self.pressed) {
+                            root.results-split = Math.max(0.15, Math.min(0.85, (parent.y + self.mouse-y - self.pressed-y) / results-area.height));
+                        }
+                    }
+                    pointer-event(e) => {
+                        if (e.kind == PointerEventKind.up) {
+                            root.results-split-changed();
+                        }
+                    }
+                }
+              }
+
+              // ---- Graph: fills the rest, never scrolls away ----
+              VerticalLayout {
+                x: 0px;
+                y: results-area.top-h + 12px;
+                width: parent.width;
+                height: parent.height - results-area.top-h - 12px;
+                padding-left: 18px;
+                padding-right: 20px;
+                padding-bottom: 14px;
+                GraphCard {
+                    rows: root.graph-rows;
+                    graph-tab <=> root.graph-tab;
+                    view-index <=> root.view-index;
+                    smoothing-index <=> root.smoothing-index;
+                    target-mode <=> root.target-mode;
+                    compare-best <=> root.compare-best;
+                    tf-speakers: root.tf-speakers;
+                    tf-speaker <=> root.tf-speaker;
+                    tf-normalize <=> root.tf-normalize;
+                    tf-gd-line <=> root.tf-gd-line;
+                    timing-notes: root.timing-notes;
+                    curves: root.curves;
+                    grid-commands: root.grid-commands;
+                    x-ticks: root.x-ticks;
+                    y-ticks: root.y-ticks;
+                    legend: root.legend;
+                    log-f-min: root.log-f-min;
+                    log-f-max: root.log-f-max;
+                    y-top: root.y-top;
+                    y-bottom: root.y-bottom;
+                    y-unit: root.y-unit;
+                    caption: root.plot-caption;
+                    heatmap: root.heatmap;
+                    show-heatmap: root.show-heatmap;
+                    room-image: root.room-image;
+                    room-aspect: root.room-aspect;
+                    room-w <=> root.room-w;
+                    room-l <=> root.room-l;
+                    room-h <=> root.room-h;
+                    room-entered: root.room-entered;
+                    place-options: root.place-options;
+                    place-index <=> root.place-index;
+                    map-options: root.map-options;
+                    map-index <=> root.map-index;
+                    room-text: root.room-text;
+                    room-busy: root.room-busy;
+                    room-legend: root.room-legend;
+                    room-dims-edited(w, l, h) => { root.room-dims-edited(w, l, h); }
+                    room-clicked(x, y) => { root.room-clicked(x, y); }
+                    place-changed(i) => { root.place-changed(i); }
+                    map-changed(i) => { root.map-changed(i); }
+                    view-changed => { root.view-changed(); }
+                }
+              }
+            }
+        }
+            // The room planner covers the measurement columns while it is the active mode.
+            if root.app-mode == 0: RoomPlanner {
+                width: parent.width;
+                height: parent.height;
+            }
+        }
+    }
+
+    // Thin outline so the frameless window stands out from whatever is behind it.
+    if !root.maximized: Rectangle {
+        border-width: 1px;
+        border-color: root.is-dark ? #ffffff26 : #00000033;
+    }
+
+    if Tip.shown && Tip.text != "": TipBubble {
+        win-width: root.width;
+        win-height: root.height;
+    }
+
+    about := PopupWindow {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: 420px;
+        height: about-layout.preferred-height;
+        Rectangle {
+            background: Theme.card;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Theme.line;
+            drop-shadow-blur: 12px;
+            drop-shadow-color: Theme.dark ? #00000066 : #0f172a33;
+            about-layout := VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                HorizontalLayout {
+                    spacing: 12px;
+                    AppMark { size: 44px; }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+                        Text {
+                            text: "SweepSpot";
+                            font-size: 16px;
+                            font-weight: 700;
+                            color: Theme.text;
+                        }
+                        Text {
+                            text: root.about-version;
+                            font-size: 12px;
+                            color: Theme.muted;
+                        }
+                    }
+                }
+                Text {
+                    text: "Find the sweet spot for your speakers and your seat. Plan the layout on a floor plan, then measure the candidate positions with a USB measurement microphone (e.g. miniDSP UMIK-1) and compare them: bass smoothness, preference curve, reflections, distances and levels.";
+                    wrap: word-wrap;
+                    font-size: 12px;
+                    color: Theme.text;
+                }
+                Rectangle {
+                    height: 1px;
+                    background: Theme.line;
+                }
+                Text {
+                    text: root.about-storage;
+                    wrap: word-wrap;
+                    font-size: 11px;
+                    color: Theme.muted;
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    GhostButton {
+                        text: "Open data folder";
+                        tint: Theme.accent;
+                        clicked => { root.open-data-folder(); }
+                    }
+                }
+                // Slint's badge grows to fill whatever room it gets: keep it modest.
+                AboutSlint { height: 110px; }
+            }
+        }
+    }
+}

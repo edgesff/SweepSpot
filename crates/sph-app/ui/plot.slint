@@ -1,0 +1,206 @@
+// Generic log-frequency plot (frequency response, group delay, time–frequency map).
+//
+// All geometry (curves, bands, grid) is generated in Rust as SVG path commands in a
+// 1000 × 1000 view box; Slint stretches it to the plot area (fit: fill) and strokes it at a
+// constant pixel width. An optional heatmap image is stretched underneath.
+
+import { Palette } from "std-widgets.slint";
+import { Theme, TipArea } from "widgets.slint";
+
+export struct Curve {
+    commands: string,
+    color: color,
+    width: float,
+    faded: bool,
+    // Fill colour for closed shapes (bands); transparent for plain lines.
+    fill: color,
+}
+
+export struct AxisTick {
+    pos: float, // 0..1 along the axis (x: left→right, y: top→bottom)
+    label: string,
+}
+
+export struct LegendItem {
+    label: string,
+    color: color,
+    // 0 line, 1 filled band
+    kind: int,
+    // Hover text ("" = the label).
+    tip: string,
+}
+
+export component ResponsePlot inherits Rectangle {
+    in property <[Curve]> curves;
+    in property <string> grid-commands;
+    in property <[AxisTick]> x-ticks;
+    in property <[AxisTick]> y-ticks;
+    in property <[LegendItem]> legend;
+    in property <float> log-f-min: 1.30103; // log10(20)
+    in property <float> log-f-max: 4.30103; // log10(20000)
+    // Values at the top and bottom edge of the plot area, and their unit (cursor readout).
+    in property <float> y-top: 0;
+    in property <float> y-bottom: -50;
+    in property <string> y-unit: "dB";
+    in property <string> caption;
+    in property <image> heatmap;
+    in property <bool> show-heatmap;
+
+    property <length> pad-left: 46px;
+    property <length> pad-right: 14px;
+    property <length> pad-top: 30px;
+    property <length> pad-bottom: 26px;
+
+    background: Theme.sunken;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.line;
+    min-height: 240px;
+
+    // Caption + legend. When they do not fit, the caption and the long legend labels shorten
+    // (full text on hover); short labels such as "L" or "Sub" stay whole.
+    HorizontalLayout {
+        x: root.pad-left;
+        y: 6px;
+        height: 20px;
+        width: root.width - root.pad-left - root.pad-right;
+        spacing: 8px;
+        cap := Rectangle {
+            horizontal-stretch: 1;
+            min-width: Math.min(caption-text.preferred-width, 30px);
+            caption-text := Text {
+                width: 100%;
+                text: root.caption;
+                vertical-alignment: center;
+                font-size: 12px;
+                color: Palette.foreground;
+                opacity: 0.7;
+                overflow: elide;
+            }
+            if caption-text.preferred-width > cap.width: TipArea { tip: root.caption; }
+        }
+        for item in root.legend: Rectangle {
+            horizontal-stretch: 1;
+            max-width: leg-row.preferred-width;
+            min-width: Math.min(leg-row.preferred-width, 40px);
+            leg-row := HorizontalLayout {
+                spacing: 4px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 12px;
+                        height: item.kind == 1 ? 9px : 3px;
+                        border-radius: item.kind == 1 ? 2px : 1.5px;
+                        background: item.color;
+                    }
+                }
+                Text {
+                    text: item.label;
+                    vertical-alignment: center;
+                    font-size: 12px;
+                    color: Palette.foreground;
+                    overflow: elide;
+                    min-width: 0px;
+                }
+            }
+            TipArea { tip: item.tip != "" ? item.tip : item.label; }
+        }
+    }
+
+    area := Rectangle {
+        x: root.pad-left;
+        y: root.pad-top;
+        width: root.width - root.pad-left - root.pad-right;
+        height: root.height - root.pad-top - root.pad-bottom;
+        clip: true;
+
+        if root.show-heatmap: Image {
+            width: 100%;
+            height: 100%;
+            source: root.heatmap;
+            image-fit: fill;
+            image-rendering: smooth;
+        }
+
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: 1000;
+            viewbox-height: 1000;
+            fit: fill;
+            commands: root.grid-commands;
+            stroke: root.show-heatmap ? #ffffff : Theme.line-strong;
+            opacity: root.show-heatmap ? 0.18 : 1.0;
+            stroke-width: 1px;
+        }
+
+        for c in root.curves: Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: 1000;
+            viewbox-height: 1000;
+            fit: fill;
+            commands: c.commands;
+            stroke: c.color;
+            fill: c.fill;
+            stroke-width: c.width * 1px;
+            opacity: c.faded ? 0.35 : 1.0;
+        }
+
+        touch := TouchArea {
+            mouse-cursor: crosshair;
+        }
+
+        property <float> cursor-f: Math.pow(10, root.log-f-min + (touch.mouse-x / self.width) * (root.log-f-max - root.log-f-min));
+        property <float> cursor-y: root.y-top + (touch.mouse-y / self.height) * (root.y-bottom - root.y-top);
+        if touch.has-hover: Rectangle {
+            x: touch.mouse-x;
+            width: 1px;
+            background: root.show-heatmap ? #ffffff : Palette.foreground;
+            opacity: 0.4;
+        }
+        if touch.has-hover: Rectangle {
+            y: touch.mouse-y;
+            height: 1px;
+            background: root.show-heatmap ? #ffffff : Palette.foreground;
+            opacity: 0.2;
+        }
+        if touch.has-hover: Rectangle {
+            x: touch.mouse-x + 8px + self.width > area.width ? touch.mouse-x - self.width - 8px : touch.mouse-x + 8px;
+            y: touch.mouse-y + 8px + self.height > area.height ? touch.mouse-y - self.height - 8px : touch.mouse-y + 8px;
+            width: readout.preferred-width + 12px;
+            height: readout.preferred-height + 6px;
+            border-radius: 4px;
+            background: Palette.background;
+            border-width: 1px;
+            border-color: Palette.border;
+            opacity: 0.94;
+            readout := Text {
+                text: (area.cursor-f >= 1000 ? "\{Math.round(area.cursor-f / 100) / 10} kHz" : "\{Math.round(area.cursor-f)} Hz")
+                    + "   " + "\{Math.round(area.cursor-y * 10) / 10} " + root.y-unit;
+                font-size: 12px;
+                color: Palette.foreground;
+            }
+        }
+    }
+
+    for t in root.x-ticks: Text {
+        x: root.pad-left + t.pos * area.width - self.width / 2;
+        y: root.height - root.pad-bottom + 5px;
+        text: t.label;
+        font-size: 11px;
+        color: Palette.foreground;
+        opacity: 0.7;
+    }
+
+    for t in root.y-ticks: Text {
+        x: 2px;
+        width: root.pad-left - 8px;
+        y: root.pad-top + t.pos * area.height - self.height / 2;
+        horizontal-alignment: right;
+        text: t.label;
+        font-size: 11px;
+        color: Palette.foreground;
+        opacity: 0.7;
+    }
+}

@@ -1,0 +1,88 @@
+// Room planner view: interactive top-view floor plan, controls rail, and acoustic inspector.
+// Reads the `Planner` global (`planner_api.slint`) and invokes its callbacks.
+
+import { Theme } from "widgets.slint";
+import { Planner } from "planner_api.slint";
+import { PlannerControls } from "planner_controls.slint";
+import { PlannerCanvas } from "planner_canvas.slint";
+import { PlannerInspector } from "planner_inspector.slint";
+
+export component RoomPlanner inherits Rectangle {
+    background: Theme.window;
+    // Narrower side panels on small windows, so the plan keeps a usable size.
+    property <bool> compact: root.width < 1180px;
+
+    HorizontalLayout {
+        // ---- Left controls rail ----
+        PlannerControls {
+            horizontal-stretch: 0;
+            compact: root.compact;
+        }
+
+        Rectangle {
+            width: 1px;
+            background: Theme.line;
+            horizontal-stretch: 0;
+        }
+
+        // ---- Interactive canvas + keyboard shortcuts ----
+        canvas-focus := FocusScope {
+            horizontal-stretch: 1;
+            min-width: 300px;
+
+            key-pressed(event) => {
+                if (event.text == Key.Delete || event.text == Key.Backspace) {
+                    if (Planner.selected >= 0 && Planner.selected-removable) {
+                        Planner.remove-selected();
+                        return accept;
+                    }
+                } else if (event.text == Key.Escape) {
+                    if (Planner.show-intro) {
+                        Planner.show-intro = false;
+                        Planner.intro-dismissed();
+                        return accept;
+                    }
+                    if (Planner.selected >= 0) {
+                        Planner.background-clicked();
+                        return accept;
+                    }
+                } else if (event.modifiers.control && (event.text == "z" || event.text == "Z")) {
+                    if (event.modifiers.shift) {
+                        if (Planner.can-redo) {
+                            Planner.redo();
+                        }
+                    } else {
+                        if (Planner.can-undo) {
+                            Planner.undo();
+                        }
+                    }
+                    return accept;
+                } else if (event.modifiers.control && (event.text == "y" || event.text == "Y")) {
+                    if (Planner.can-redo) {
+                        Planner.redo();
+                    }
+                    return accept;
+                }
+                return reject;
+            }
+
+            PlannerCanvas {
+                width: parent.width;
+                height: parent.height;
+                request-focus => { canvas-focus.focus(); }
+            }
+        }
+
+        Rectangle {
+            width: 1px;
+            background: Theme.line;
+            horizontal-stretch: 0;
+        }
+
+        // ---- Right acoustic inspector ----
+        PlannerInspector {
+            horizontal-stretch: 0;
+            compact: root.compact;
+        }
+    }
+}

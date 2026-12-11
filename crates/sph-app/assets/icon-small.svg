@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <!-- App icon for 16–32 px: icon.svg with the tile filling the square, no grid and a heavier
+       line, so it stays legible in Explorer lists and the taskbar. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4c8dfa"/>
+      <stop offset="1" stop-color="#1d4ed8"/>
+    </linearGradient>
+  </defs>
+  <rect x="0.5" y="0.5" width="15" height="15" rx="3.5" fill="url(#tile)"/>
+  <g transform="translate(8 8) scale(0.8) translate(-8 -8)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 1 11 C 3 11 3.5 5 5.5 5 C 7.5 5 7.5 9 9.5 9 C 11.5 9 12 6 15 6" stroke="#ffffff" stroke-width="2.2"/>
+  </g>
+</svg>

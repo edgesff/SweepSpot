@@ -1,0 +1,33 @@
+[package]
+name = "sph-app"
+description = "SweepSpot — desktop app (Slint UI)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "sweepspot"
+path = "src/main.rs"
+
+[dependencies]
+sph-core.workspace = true
+sph-audio.workspace = true
+# raw-window-handle: main.rs gives the window the exe's own icons on Windows.
+slint = { workspace = true, features = ["raw-window-handle-06"] }
+rfd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+directories.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle.workspace = true
+
+[dev-dependencies]
+resvg.workspace = true
+
+[build-dependencies]
+slint-build.workspace = true
+# Embeds assets/app.ico and the version info in the Windows exe (rc.exe or windres).
+embed-resource.workspace = true

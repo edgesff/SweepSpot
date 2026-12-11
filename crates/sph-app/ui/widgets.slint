@@ -1,0 +1,706 @@
+// Shared look & small widgets: theme tokens, tooltips, score ring, level meter, crown, deltas.
+
+import { Palette } from "std-widgets.slint";
+
+// ---------------------------------------------------------------------------------------
+// Theme tokens (follow the Fluent palette's light/dark state).
+// ---------------------------------------------------------------------------------------
+export global Theme {
+    out property <bool> dark: Palette.background.to-hsv().value < 0.5;
+    out property <color> window: root.dark ? #121419 : #eef0f4;
+    out property <color> panel: root.dark ? #181b21 : #f8f9fb;
+    out property <color> card: root.dark ? #1f232b : #ffffff;
+    out property <color> card-hover: root.dark ? #262b34 : #f4f6fa;
+    out property <color> sunken: root.dark ? #15181d : #f1f3f7;
+    out property <color> line: root.dark ? #ffffff17 : #0f172a1c;
+    out property <color> line-strong: root.dark ? #ffffff2a : #0f172a30;
+    out property <color> text: Palette.foreground;
+    out property <color> muted: root.dark ? #a3acb9 : #5b6474;
+    out property <color> faint: root.dark ? #6f7884 : #8a93a3;
+    out property <color> accent: root.dark ? #6aa8ff : #2563eb;
+    // Solid fill behind white text (buttons, checked boxes). The dark-theme accent is too
+    // light for white text, so both themes use the deeper blue here (white on it: ~5:1).
+    out property <color> accent-fill: #2563eb;
+    out property <color> accent-soft: root.accent.with-alpha(root.dark ? 0.16 : 0.10);
+    out property <color> red: root.dark ? #f87171 : #dc2626;
+    out property <color> amber: root.dark ? #fbbf24 : #d97706;
+    out property <color> green: root.dark ? #4ade80 : #16a34a;
+    out property <color> gold: root.dark ? #fcc419 : #e0a100;
+    out property <color> violet: root.dark ? #b197fc : #7048e8;
+
+    public pure function score-color(v: float) -> color {
+        return v >= 70 ? root.green : v >= 50 ? root.amber : root.red;
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Tooltips: one bubble drawn by the window (on top of everything), fed by hover areas.
+// ---------------------------------------------------------------------------------------
+export global Tip {
+    in-out property <string> text;
+    in-out property <length> x;
+    in-out property <length> y;
+    in-out property <length> w;
+    in-out property <length> h;
+    in-out property <bool> shown;
+}
+
+// A transparent hover area that shows `tip` (place it last inside any element).
+export component TipArea inherits TouchArea {
+    in property <string> tip;
+    changed has-hover => {
+        if (self.has-hover && root.tip != "") {
+            Tip.text = root.tip;
+            Tip.x = root.absolute-position.x;
+            Tip.y = root.absolute-position.y;
+            Tip.w = root.width;
+            Tip.h = root.height;
+            Tip.shown = true;
+        } else if (Tip.text == root.tip) {
+            Tip.shown = false;
+        }
+    }
+}
+
+// The little (i) that explains a setting.
+export component InfoTip inherits Rectangle {
+    in property <string> text;
+    width: 16px;
+    height: 16px;
+    border-radius: 8px;
+    border-width: 1.2px;
+    border-color: area.has-hover ? Theme.accent : Theme.faint;
+    background: area.has-hover ? Theme.accent-soft : transparent;
+    animate background, border-color { duration: 120ms; }
+    Text {
+        text: "i";
+        font-size: 10px;
+        font-weight: 800;
+        color: area.has-hover ? Theme.accent : Theme.muted;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    area := TipArea {
+        tip: root.text;
+        mouse-cursor: help;
+    }
+}
+
+export component TipBubble inherits Rectangle {
+    in property <length> win-width;
+    in property <length> win-height;
+    property <length> bw: Math.min(340px, body.preferred-width + 24px);
+    property <length> bh: body-layout.preferred-height;
+    width: self.bw;
+    height: self.bh;
+    x: Math.max(8px, Math.min(Tip.x + Tip.w / 2 - self.bw / 2, root.win-width - self.bw - 8px));
+    y: Tip.y + Tip.h + 8px + self.bh > root.win-height - 8px ? Tip.y - self.bh - 8px : Tip.y + Tip.h + 8px;
+    // Follows the theme like the rest of the window: a light card in light mode, a raised dark
+    // card in dark mode.
+    border-radius: 8px;
+    background: Theme.dark ? #2b303a : #ffffff;
+    border-width: 1px;
+    border-color: Theme.dark ? #ffffff1f : #0f172a26;
+    drop-shadow-blur: 14px;
+    drop-shadow-offset-y: 4px;
+    drop-shadow-color: Theme.dark ? #0000004d : #0f172a2e;
+    body-layout := VerticalLayout {
+        padding: 10px;
+        padding-left: 12px;
+        padding-right: 12px;
+        body := Text {
+            text: Tip.text;
+            wrap: word-wrap;
+            font-size: 12px;
+            color: Theme.dark ? #eef1f6 : #1f2430;
+            width: Math.min(316px, self.preferred-width);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Small building blocks
+// ---------------------------------------------------------------------------------------
+
+// The app icon (assets/icon-small.svg): a response curve on a blue tile.
+export component AppMark inherits Rectangle {
+    in property <length> size: 18px;
+    width: root.size;
+    height: root.size;
+    border-radius: root.size * 3.5 / 16;
+    background: @linear-gradient(135deg, #4c8dfa 0%, #1d4ed8 100%);
+    Path {
+        width: root.size;
+        height: root.size;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        // The curve of icon-small.svg with its scale(0.8) about the centre applied.
+        commands: "M 2.4 10.4 C 4 10.4 4.4 5.6 6 5.6 C 7.6 5.6 7.6 8.8 9.2 8.8 C 10.8 8.8 11.2 6.4 13.6 6.4";
+        stroke: white;
+        stroke-width: root.size * 1.76 / 16;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+}
+
+export component Card inherits Rectangle {
+    background: Theme.card;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: Theme.line;
+    drop-shadow-blur: Theme.dark ? 0px : 10px;
+    drop-shadow-offset-y: 2px;
+    drop-shadow-color: #0f172a0d;
+}
+
+export component Overline inherits Text {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.8px;
+    color: Theme.muted;
+}
+
+export component Badge inherits Rectangle {
+    in property <string> text;
+    in property <color> tint: Theme.accent;
+    height: label.preferred-height + 4px;
+    width: label.preferred-width + 12px;
+    border-radius: 5px;
+    background: root.tint.with-alpha(0.16);
+    label := Text {
+        text: root.text;
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.4px;
+        color: root.tint;
+    }
+}
+
+export component Crown inherits Path {
+    in property <color> tint: Theme.gold;
+    width: 16px;
+    height: 16px;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    fill: root.tint;
+    commands: "M 2.5 8 L 7.5 12.5 L 12 4 L 16.5 12.5 L 21.5 8 L 19.5 18.5 L 4.5 18.5 Z M 4.5 20 L 19.5 20 L 19.5 22 L 4.5 22 Z";
+}
+
+// ▲ +5 / ▼ −3 / = 0, coloured.
+export component Delta inherits HorizontalLayout {
+    in property <float> value;
+    in property <bool> large;
+    in property <string> suffix;
+    // Just the arrow (nothing when unchanged), for tight spaces.
+    in property <bool> arrow-only;
+    property <bool> up: root.value >= 0.5;
+    property <bool> down: root.value <= -0.5;
+    property <color> tint: self.up ? Theme.green : self.down ? Theme.red : Theme.muted;
+    spacing: 3px;
+    alignment: start;
+    horizontal-stretch: 0;
+    VerticalLayout {
+        alignment: center;
+        if root.up || root.down: Path {
+            width: root.large ? 9px : 7px;
+            height: root.large ? 9px : 7px;
+            viewbox-width: 8;
+            viewbox-height: 8;
+            fill: root.tint;
+            commands: root.up ? "M 0 7.5 L 4 0.5 L 8 7.5 Z" : "M 0 0.5 L 8 0.5 L 4 7.5 Z";
+        }
+    }
+    if !root.arrow-only: Text {
+        text: (root.up ? "+" : root.down ? "−" : "±") + Math.round(Math.abs(root.value)) + root.suffix;
+        font-size: root.large ? 13px : 11px;
+        font-weight: 700;
+        color: root.tint;
+        vertical-alignment: center;
+    }
+}
+
+// Mutually exclusive tabs.
+export component Segmented inherits Rectangle {
+    in property <[string]> items;
+    // Optional hover explanation per item (same order as `items`; "" or missing for none).
+    in property <[string]> tips;
+    in-out property <int> current;
+    in property <bool> small;
+    callback changed(int);
+    height: root.small ? 26px : 30px;
+    border-radius: 8px;
+    background: Theme.sunken;
+    border-width: 1px;
+    border-color: Theme.line;
+    HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+        for it[i] in root.items: Rectangle {
+            border-radius: 6px;
+            background: i == root.current ? Theme.card : seg-touch.has-hover ? Theme.line : transparent;
+            drop-shadow-blur: i == root.current ? 4px : 0px;
+            drop-shadow-color: #0000001f;
+            animate background { duration: 120ms; }
+            min-width: seg-label.preferred-width + (root.small ? 16px : 22px);
+            horizontal-stretch: 1;
+            seg-label := Text {
+                text: it;
+                font-size: root.small ? 11px : 12px;
+                font-weight: i == root.current ? 650 : 500;
+                color: i == root.current ? Theme.text : Theme.muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            seg-touch := TipArea {
+                tip: i < root.tips.length ? root.tips[i] : "";
+                clicked => {
+                    if (root.current != i) {
+                        root.current = i;
+                        root.changed(i);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Circular 0–100 gauge.
+export component ScoreRing inherits Rectangle {
+    in property <float> value;
+    in property <length> size: 96px;
+    in property <length> thickness: 9px;
+    in property <string> caption;
+    in property <bool> empty;
+    property <float> shown: root.empty ? 0 : Math.max(0, Math.min(100, root.value));
+    animate shown { duration: 650ms; easing: ease-out; }
+    property <float> frac: Math.min(0.9999, root.shown / 100);
+    property <color> tint: Theme.score-color(root.value);
+    width: root.size;
+    height: root.size;
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        stroke: Theme.line-strong;
+        stroke-width: root.thickness;
+        commands: "M 50 7 A 43 43 0 1 1 49.99 7";
+    }
+    if root.frac > 0.001: Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        stroke: root.tint;
+        stroke-width: root.thickness;
+        stroke-line-cap: round;
+        commands: "M 50 7 A 43 43 0 " + (root.frac > 0.5 ? "1" : "0") + " 1 " + (50 + 43 * Math.sin(root.frac * 360deg)) + " " + (50 - 43 * Math.cos(root.frac * 360deg));
+    }
+    VerticalLayout {
+        alignment: center;
+        spacing: 0px;
+        Text {
+            text: root.empty ? "–" : "" + Math.round(root.shown);
+            font-size: root.size * 0.32;
+            font-weight: 750;
+            color: root.empty ? Theme.faint : Theme.text;
+            horizontal-alignment: center;
+        }
+        if root.caption != "": Text {
+            text: root.caption;
+            font-size: Math.max(9px, root.size * 0.105);
+            color: Theme.muted;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+// One labelled 0..1 bar of the score breakdown.
+export component ScoreBar inherits VerticalLayout {
+    in property <string> label;
+    in property <float> value; // 0..1
+    in property <bool> available: true;
+    in property <string> detail;
+    in property <string> tip;
+    in property <float> weight; // %
+    in property <bool> compact;
+    property <float> shown: root.available ? root.value : 0;
+    animate shown { duration: 500ms; easing: ease-out; }
+    spacing: 4px;
+    HorizontalLayout {
+        spacing: 6px;
+        Text {
+            text: root.label;
+            font-size: root.compact ? 11px : 12px;
+            font-weight: 600;
+            color: Theme.text;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.tip != "": VerticalLayout {
+            alignment: center;
+            InfoTip { text: root.tip; }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        if root.weight > 0 && !root.compact: Text {
+            text: Math.round(root.weight) + "%";
+            font-size: 10px;
+            color: Theme.faint;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.available ? "" + Math.round(root.value * 100) : "n/a";
+            font-size: root.compact ? 11px : 12px;
+            font-weight: 700;
+            color: root.available ? Theme.score-color(root.value * 100) : Theme.faint;
+            vertical-alignment: center;
+            min-width: 22px;
+            horizontal-alignment: right;
+        }
+    }
+    Rectangle {
+        height: root.compact ? 5px : 6px;
+        border-radius: self.height / 2;
+        background: Theme.line;
+        Rectangle {
+            x: 0;
+            width: parent.width * root.shown;
+            border-radius: parent.border-radius;
+            background: root.available ? Theme.score-color(root.value * 100) : transparent;
+        }
+    }
+    if root.detail != "": Text {
+        text: root.detail;
+        font-size: 11px;
+        color: Theme.muted;
+        overflow: elide;
+    }
+}
+
+// Tagged hint line ("DIP", "PEAK", ...).
+export component HintLine inherits HorizontalLayout {
+    in property <int> kind; // 0 dip, 1 peak, 2 reflection, 3 bass level, 4 noise, 5 info, 6 symmetry
+    in property <string> text;
+    property <color> tint: root.kind == 0 ? Theme.accent : root.kind == 1 ? Theme.violet : root.kind == 2 ? Theme.amber : root.kind == 3 ? Theme.green : root.kind == 4 ? Theme.red : Theme.muted;
+    property <string> tag: root.kind == 0 ? "DIP" : root.kind == 1 ? "MODE" : root.kind == 2 ? "REFLECTION" : root.kind == 3 ? "BASS" : root.kind == 4 ? "NOISE" : root.kind == 6 ? "L / R" : "NOTE";
+    spacing: 8px;
+    VerticalLayout {
+        alignment: start;
+        padding-top: 1px;
+        Rectangle {
+            width: 74px;
+            height: 18px;
+            border-radius: 4px;
+            background: root.tint.with-alpha(0.14);
+            Text {
+                text: root.tag;
+                font-size: 9.5px;
+                font-weight: 800;
+                letter-spacing: 0.5px;
+                color: root.tint;
+            }
+        }
+    }
+    Text {
+        text: root.text;
+        wrap: word-wrap;
+        font-size: 12px;
+        color: Theme.text;
+        horizontal-stretch: 1;
+    }
+}
+
+// Horizontal input level meter, −72…0 dBFS, with peak hold, target zone and clip LED.
+export component LevelMeter inherits VerticalLayout {
+    in property <float> level-db: -120; // fast RMS
+    in property <float> hold-db: -120;  // peak hold
+    in property <bool> clipped;
+    in property <bool> active: true;
+    in property <bool> show-zone;
+    in property <float> zone-lo: -50;
+    in property <float> zone-hi: -12;
+    callback reset-clip();
+    property <float> min-db: -72;
+    pure function frac(db: float) -> float {
+        return Math.max(0, Math.min(1, (db - root.min-db) / (0 - root.min-db)));
+    }
+    spacing: 3px;
+    HorizontalLayout {
+        spacing: 10px;
+        track := Rectangle {
+            height: 12px;
+            horizontal-stretch: 1;
+            border-radius: 6px;
+            background: Theme.sunken;
+            border-width: 1px;
+            border-color: Theme.line;
+            clip: true;
+            Rectangle {
+                width: 100%;
+                height: 100%;
+                opacity: root.active ? 1.0 : 0.35;
+                background: @linear-gradient(90deg, #22c55e 0%, #22c55e 80%, #f59e0b 86%, #f59e0b 93%, #ef4444 97%, #ef4444 100%);
+            }
+            Rectangle {
+                x: root.frac(root.level-db) * parent.width;
+                width: parent.width - self.x;
+                background: Theme.sunken;
+                animate x { duration: 60ms; }
+            }
+            if root.show-zone: Rectangle {
+                x: root.frac(root.zone-lo) * parent.width;
+                width: (root.frac(root.zone-hi) - root.frac(root.zone-lo)) * parent.width;
+                border-width: 1px;
+                border-color: Theme.green.with-alpha(0.7);
+                background: Theme.green.with-alpha(0.08);
+            }
+            if root.hold-db > root.min-db: Rectangle {
+                x: root.frac(root.hold-db) * parent.width - 1px;
+                width: 2px;
+                background: root.hold-db > -3 ? #ef4444 : root.hold-db > -12 ? #f59e0b : Theme.text.with-alpha(0.7);
+            }
+        }
+        led := Rectangle {
+            width: 14px;
+            height: 14px;
+            border-radius: 7px;
+            background: root.clipped ? #ef4444 : Theme.line-strong;
+            border-width: 1px;
+            border-color: root.clipped ? #ff8a8a : Theme.line;
+            drop-shadow-blur: root.clipped ? 10px : 0px;
+            drop-shadow-color: #ef4444cc;
+            animate background { duration: 80ms; }
+            TipArea {
+                tip: root.clipped
+                    ? "CLIPPED: the microphone signal hit full scale, so a measurement now would be distorted. Turn the volume down, then click the dot to reset it."
+                    : "Clip indicator. It lights up red (and stays red) if the microphone signal ever reaches full scale. Click to reset.";
+                mouse-cursor: pointer;
+                clicked => { root.reset-clip(); }
+            }
+        }
+    }
+    // Scale
+    Rectangle {
+        height: 12px;
+        for v in [-60, -48, -36, -24, -12, -6, 0]: Text {
+            x: Math.max(0px, Math.min(track.width - self.width, root.frac(v) * track.width - self.width / 2));
+            text: v;
+            font-size: 9px;
+            color: Theme.faint;
+        }
+        Text {
+            x: track.width + 4px;
+            text: "CLIP";
+            font-size: 8px;
+            font-weight: 700;
+            color: root.clipped ? #ef4444 : Theme.faint;
+        }
+    }
+}
+
+// A speaker chip that toggles on/off (setup sidebar).
+export component SpeakerToggle inherits Rectangle {
+    in property <string> text;
+    in property <color> tint;
+    in property <bool> checked;
+    in property <bool> is-ref;
+    in property <bool> enabled: true;
+    callback toggled();
+    height: 32px;
+    min-width: lay.preferred-width;
+    border-radius: 16px;
+    background: root.checked ? root.tint.with-alpha(Theme.dark ? 0.2 : 0.11) : touch.has-hover ? Theme.card-hover : Theme.card;
+    border-width: 1px;
+    border-color: root.checked ? root.tint.with-alpha(0.65) : Theme.line-strong;
+    opacity: root.enabled ? 1 : 0.5;
+    animate background, border-color { duration: 120ms; }
+    lay := HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 12px;
+        spacing: 7px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 14px;
+                height: 14px;
+                border-radius: 7px;
+                background: root.checked ? root.tint : transparent;
+                border-width: 1.5px;
+                border-color: root.checked ? root.tint : Theme.faint;
+                if root.checked: Path {
+                    width: 10px;
+                    height: 10px;
+                    viewbox-width: 10;
+                    viewbox-height: 10;
+                    stroke: white;
+                    stroke-width: 1.6px;
+                    commands: "M 2 5.2 L 4.2 7.3 L 8 2.8";
+                }
+            }
+        }
+        Text {
+            text: root.text;
+            font-size: 12px;
+            font-weight: root.checked ? 650 : 500;
+            color: Theme.text;
+            vertical-alignment: center;
+        }
+        if root.is-ref: VerticalLayout {
+            alignment: center;
+            Badge { text: "REF"; tint: Theme.accent; }
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+}
+
+// Numbered step header used in the setup sidebar.
+export component StepHeader inherits HorizontalLayout {
+    in property <int> number;
+    in property <string> title;
+    in property <bool> done;
+    in property <string> tip;
+    spacing: 9px;
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: 22px;
+            height: 22px;
+            border-radius: 11px;
+            background: root.done ? Theme.green : Theme.accent-soft;
+            animate background { duration: 200ms; }
+            if !root.done: Text {
+                text: root.number;
+                font-size: 11px;
+                font-weight: 800;
+                color: Theme.accent;
+            }
+            if root.done: Path {
+                width: 12px;
+                height: 12px;
+                viewbox-width: 10;
+                viewbox-height: 10;
+                stroke: white;
+                stroke-width: 1.8px;
+                commands: "M 1.8 5.3 L 4.1 7.5 L 8.4 2.6";
+            }
+        }
+    }
+    Text {
+        text: root.title;
+        font-size: 13px;
+        font-weight: 700;
+        color: Theme.text;
+        vertical-alignment: center;
+    }
+    if root.tip != "": VerticalLayout {
+        alignment: center;
+        InfoTip { text: root.tip; }
+    }
+    Rectangle { horizontal-stretch: 1; }
+}
+
+// Flat icon-ish text button.
+export component GhostButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <color> tint: Theme.muted;
+    callback clicked();
+    height: 26px;
+    width: lbl.preferred-width + 16px;
+    border-radius: 6px;
+    background: touch.has-hover && root.enabled ? Theme.line : transparent;
+    opacity: root.enabled ? 1 : 0.45;
+    lbl := Text {
+        text: root.text;
+        font-size: 12px;
+        font-weight: 600;
+        color: touch.has-hover ? Theme.text : root.tint;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Square icon button with a tooltip (stroked icon, 16 × 16 view box).
+export component IconButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> tip;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    background: !root.enabled ? transparent : touch.pressed ? Theme.line-strong : touch.has-hover ? Theme.line : transparent;
+    opacity: root.enabled ? 1 : 0.45;
+    animate background { duration: 100ms; }
+    Path {
+        width: 15px;
+        height: 15px;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        stroke: touch.has-hover && root.enabled ? Theme.text : Theme.muted;
+        stroke-width: 1.4px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        commands: root.icon;
+    }
+    touch := TipArea {
+        tip: root.tip;
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// The big call-to-action with an inline progress fill.
+export component BigButton inherits Rectangle {
+    in property <string> text;
+    in property <string> subtext;
+    in property <bool> enabled: true;
+    in property <bool> running;
+    in property <float> progress;
+    in property <color> tint: Theme.accent-fill;
+    callback clicked();
+    height: 48px;
+    border-radius: 10px;
+    clip: true;
+    background: !root.enabled ? Theme.line : root.running ? root.tint.with-alpha(0.25) : touch.pressed ? root.tint.darker(0.15) : touch.has-hover ? root.tint.brighter(0.08) : root.tint;
+    drop-shadow-blur: root.enabled && !root.running ? 12px : 0px;
+    drop-shadow-offset-y: 3px;
+    drop-shadow-color: root.tint.with-alpha(0.35);
+    animate background { duration: 120ms; }
+    if root.running: Rectangle {
+        x: 0;
+        width: parent.width * Math.max(0, Math.min(1, root.progress));
+        background: root.tint;
+        animate width { duration: 120ms; }
+    }
+    VerticalLayout {
+        alignment: center;
+        spacing: 0px;
+        Text {
+            text: root.text;
+            font-size: 14px;
+            font-weight: 700;
+            color: root.enabled ? white : Theme.faint;
+            horizontal-alignment: center;
+        }
+        if root.subtext != "": Text {
+            text: root.subtext;
+            font-size: 10.5px;
+            color: root.enabled ? #ffffffd0 : Theme.faint;
+            horizontal-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}

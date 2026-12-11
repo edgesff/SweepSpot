@@ -1,0 +1,24 @@
+[package]
+name = "sph-audio"
+description = "Audio I/O for SweepSpot: synchronized play + record with cpal, plus a simulated demo device"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+sph-core.workspace = true
+cpal.workspace = true
+rtrb.workspace = true
+thiserror.workspace = true
+
+# On Linux, talk to PulseAudio / PipeWire (pipewire-pulse) by default: friendly device names
+# and no "device busy" errors when the desktop sound server already holds the hardware.
+# This backend is pure Rust (no extra system libraries). ALSA stays available as a fallback
+# (set SPH_AUDIO_HOST=alsa).
+[target.'cfg(target_os = "linux")'.dependencies]
+cpal = { workspace = true, features = ["pulseaudio"] }
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Media_Control", "Foundation", "Foundation_Collections"] }

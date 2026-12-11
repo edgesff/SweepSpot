@@ -1,0 +1,298 @@
+// Room planner: the contract between the Slint view (room_planner.slint) and Rust
+// (src/planner_view.rs). Rust fills the `Planner` global and handles its callbacks; the view
+// only reads it and invokes the callbacks. Coordinates are metres: x from the left wall,
+// y from the front wall (drawn at the top), like sph_core::room.
+//
+// Owned by the coordinator. Do not change names or types without agreeing on it.
+
+// Something on the floor plan: the seat or a speaker.
+export struct PlannerItem {
+    // x, y (and every distance shown) are the item's reference point: the listener's ears for
+    // the seat, the middle of the front baffle for a main speaker, the centre for a subwoofer.
+    // 0 seat (listener + mic), 1 main speaker (L, R, C, surrounds, full range), 2 subwoofer,
+    // 3 furniture (bed, desk, cabinet, sofa), 4 rug, 5 door. Objects (3..5) are drawn under
+    // everything else; their x, y is their centre.
+    kind: int,
+    // Short label drawn on the icon: "L", "R", "C", "Sub", "SL"… (seat: "").
+    label: string,
+    // Long name: "Left speaker", "Subwoofer", "Listening seat".
+    name: string,
+    color: color,
+    x: float,
+    y: float,
+    // Direction the item faces in the top view, degrees: 0 = toward the back wall (down on
+    // screen), 90 = toward the right wall (+x), -90 = left, 180 = front wall. Speakers face
+    // the seat (toe-in); the seat faces the middle of Left and Right (or the front speakers),
+    // wherever they are: in front of it, beside it or behind it.
+    angle: float,
+    selected: bool,
+    // Has a mirror partner that follows it while the mirror lock is on.
+    mirrored: bool,
+    // Auto-place leaves it where it is.
+    pinned: bool,
+    // Speakers: cabinet depth, m (mains: behind the baffle, which is at x, y; subs: width and
+    // depth, centred on x, y). Objects: size along the room's length. Seat: 0.
+    depth: float,
+    // Objects: size along the room's width, m (0 for the rest).
+    width: float,
+}
+
+// An absorbing panel on a wall: its two ends (on the wall line), m.
+export struct PlannerPanel {
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+}
+
+// A measuring line drawn on the plan (dashed), with a label at its middle.
+export struct PlannerGuide {
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    label: string,
+    // 0 distance to a wall (shown for the selected/dragged item), 1 stereo triangle edge,
+    // 2 reflection path (speaker → wall point → seat), 3 suggestion arrow (item → better spot).
+    kind: int,
+    color: color,
+}
+
+// A point marker on the plan.
+export struct PlannerMarker {
+    x: float,
+    y: float,
+    // 0 first-reflection point on a wall (clickable: puts an absorbing panel there or takes it
+    // away), 1 best spot on the current map, 2 suggested next spot for the selected item
+    // (clickable: moves it there), 3 floor reflection point (shown when there is a rug).
+    kind: int,
+    label: string,
+    color: color,
+    // Kinds 0 and 3: a panel / the rug covers it.
+    treated: bool,
+}
+
+// A part score (0..100) in the score panel.
+export struct PlannerScore {
+    label: string,
+    value: float,
+    available: bool,
+    // One-line explanation under the bar: "58° — ideal is 60°".
+    detail: string,
+    // Longer explanation on hover.
+    tip: string,
+}
+
+// A short hint (one line: what and what to do). kind: 0 info, 1 good, 2 warning.
+export struct PlannerTip {
+    kind: int,
+    text: string,
+    // Why, with the numbers: shown in an (i) tooltip ("" for none).
+    detail: string,
+}
+
+// One octave band of the 3D acoustic simulation at the seat.
+export struct PlannerBand {
+    label: string, // "125", "1k"
+    // Reverberation time, s, and the same as text ("0.42").
+    rt: float,
+    text: string,
+    // Against the recommended range for the room: 0 too short, 1 fine, 2 too long.
+    verdict: int,
+}
+
+// A first reflection heard at the seat (3D simulation).
+export struct PlannerReflection {
+    // Where it bounces: "Desk top", "Left wall", "Rug".
+    text: string,
+    // Which speaker it comes from ("L") and its colour.
+    speaker: string,
+    color: color,
+    delay: string, // "2.1 ms after the direct sound"
+    level: string, // "−4 dB"
+    // How strong at 2 kHz, 0 (−20 dB or weaker) .. 1 (as loud as the direct sound).
+    strength: float,
+    // Off furniture (not a wall, the floor or the ceiling).
+    furniture: bool,
+}
+
+// One of the room's lowest modes (resonances).
+export struct PlannerMode {
+    // "34 Hz"
+    freq: string,
+    // "Length 1st"
+    label: string,
+    // How strongly the seat sits in it, 0..1.
+    strength: float,
+    hz: float,
+    // How long it rings (T60), "0.6 s"; axial modes ring longest.
+    ring: string,
+}
+
+export global Planner {
+    // ---- Room ----
+    in-out property <float> room-w: 4.5;
+    in-out property <float> room-l: 6.0;
+    in-out property <float> room-h: 2.6;
+    // The same in the current units, for the edit fields ("4.50" or "14′ 9″").
+    in property <string> room-w-text: "4.50";
+    in property <string> room-l-text: "6.00";
+    in property <string> room-h-text: "2.60";
+    in property <string> room-summary; // "4.50 m × 6.00 m × 2.60 m"
+
+    // ---- Units ----
+    // Feet and inches instead of metres (labels, rulers, fields). Values stay in metres.
+    in property <bool> imperial;
+    in property <string> length-unit: "m"; // shown next to length fields: "m" or "ft"
+    in property <[string]> layout-presets; // "Stereo", "Stereo + sub", "Stereo + 2 subs", "5.1"
+
+    // ---- Things on the plan ----
+    in property <[PlannerItem]> items;
+    in property <int> selected: -1; // index into items, -1 none
+    in property <[PlannerGuide]> guides;
+    in property <[PlannerMarker]> markers;
+    in property <[PlannerPanel]> panels;
+    // Card for the selected item: "Left speaker", "0.62 m from front wall · 0.85 m from left
+    // wall", "Boundary dip ≈ 138 Hz". Empty when nothing is selected.
+    in property <string> selected-title;
+    in property <string> selected-detail;
+    in property <bool> selected-removable;
+    // What the selected item's distances are measured to (ears, front baffle, centre).
+    in property <string> selected-reference;
+    in property <bool> selected-pinned;
+    // Its position in the current units: from the left wall, from the front wall, height; and
+    // cabinet depth ("" for the seat).
+    in property <string> selected-x;
+    in property <string> selected-y;
+    in property <string> selected-z;
+    in property <string> selected-depth;
+    // Labels and hover tips of the card's four fields (from left, from front, height / width,
+    // depth), and whether it can be pinned (not objects: Auto-place never moves them).
+    in property <[string]> selected-field-labels;
+    in property <[string]> selected-field-tips;
+    in property <bool> selected-pinnable;
+    // A main speaker (not the seat or a sub): stand-mount or tower, and a tower's woofer height
+    // ("" unless a tower).
+    in property <bool> selected-kind-editable;
+    in-out property <int> selected-kind-index; // 0 stand-mount, 1 tower
+    in property <string> selected-woofer;
+    // Furniture: its height in the current units ("" for the rest, a rug or a door).
+    in property <string> selected-height;
+
+    // ---- Map (heatmap under the plan) ----
+    // 0 best seat, 1 best spot for the selected speaker, 2 standing waves at map-freq,
+    // 3 clarity (C50 in the mids if you sat there, from the 3D acoustics), 4 off.
+    in-out property <int> map-mode: 0;
+    in-out property <float> map-freq: 45; // Hz, 20..200
+    in-out property <bool> wave-playing; // animate the standing wave (map-mode 2)
+    // Covers the whole floor (top row = front wall). Partly transparent.
+    in property <image> heatmap;
+    in property <bool> heatmap-busy;
+    // Legend: caption and the labels of its colour ramp ends.
+    in property <string> map-caption;
+    in property <string> map-lo-label;
+    in property <string> map-hi-label;
+    in property <color> map-lo-color;
+    in property <color> map-mid-color;
+    in property <color> map-hi-color;
+
+    // ---- Orientation ----
+    // The mirror axis drawn on the plan (metres, wall to wall through the seat, along the way
+    // the seat faces snapped to 45°). Mirrored speakers move symmetrically about it.
+    in property <float> axis-x1;
+    in property <float> axis-y1;
+    in property <float> axis-x2;
+    in property <float> axis-y2;
+    // The wall or corner the seat faces: 0 front wall, 1 front-right corner, 2 right wall,
+    // 3 back-right corner, 4 back wall, 5 back-left corner, 6 left wall, 7 front-left corner.
+    in property <int> facing-anchor: 0;
+    in property <string> facing-label; // "Facing the front-left corner"
+
+    // ---- Options ----
+    in-out property <bool> mirror-lock: true; // moving L moves R mirrored (and SL/SR, …)
+    in-out property <bool> show-reflections: true;
+    in-out property <int> area-index: 1; // listening area: 0 seat, 1 three seats, 2 five
+    in-out property <int> eq-index: 0; // 0 no EQ, 1 EQ cuts only, 2 full room EQ
+    in-out property <int> liveliness-index: 1; // room sound: 0 bare, 1 furnished, 2 treated
+
+    // ---- Scores & insight ----
+    in property <float> overall: 0; // 0..100
+    in property <string> verdict; // "Great placement", "Good", "Needs work"
+    in property <[PlannerScore]> scores;
+    in property <[PlannerTip]> tips;
+    in property <[PlannerMode]> modes;
+    // Predicted bass response at the seat, 20–250 Hz: Path commands in a 1000 × 300 view box,
+    // x = 1000 · log(f/20) / log(250/20), y = 150 − 10 · dB (so ±15 dB fills the box).
+    in property <string> curve-commands;
+    // Same frame: the response before the current drag / last change, drawn faded (or "").
+    in property <string> curve-ghost-commands;
+    in property <string> curve-caption; // "±3.1 dB at the seat"
+
+    // ---- Room acoustics (3D simulation of everything above the bass) ----
+    // Recomputed in the background after every change.
+    in property <bool> acoustics-busy;
+    // No main speaker: nothing to simulate.
+    in property <bool> acoustics-empty: true;
+    // "0.42 s in the mids", and how that compares: 0 dead, 1 fine, 2 lively.
+    in property <string> acoustics-headline;
+    in property <int> acoustics-verdict: 1;
+    // "Aim for 0.30–0.55 s in a room this size".
+    in property <string> acoustics-target;
+    // Reverberation time per octave band; bars scaled to rt-scale (s), with the recommended
+    // range rt-target-lo..rt-target-hi shaded.
+    in property <[PlannerBand]> bands;
+    in property <float> rt-scale: 1;
+    in property <float> rt-target-lo;
+    in property <float> rt-target-hi;
+    // "Clarity C50 +3 dB · C80 +7 dB · direct/reverb −1 dB"
+    in property <string> clarity-text;
+    // Energy–time curve of the mids, 0–150 ms after the direct sound: Path commands in a
+    // 1000 × 300 view box, x = 1000 · t / 150 ms, y = −5 · dB (0 dB at the top, −60 at the bottom).
+    in property <string> echo-commands;
+    // Strongest first reflections at the seat.
+    in property <[PlannerReflection]> reflections;
+    in property <[PlannerTip]> acoustic-tips;
+    // "Rays traced in 3D above ≈ 170 Hz, with furniture, rugs and panels; the bass is the room modes above."
+    in property <string> acoustics-note;
+
+    // ---- Busy / history ----
+    in property <bool> optimizing;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
+    // Shown once for a first-time user; set false by the view when dismissed.
+    in-out property <bool> show-intro: true;
+
+    // ---- Callbacks (view → Rust) ----
+    callback item-pressed(int); // selects it (and starts a drag)
+    callback item-moved(int, float, float); // while dragging, item index and new x, y (metres)
+    callback item-released(int, float, float); // drag finished (record undo step)
+    callback background-clicked(); // deselect
+    callback marker-clicked(int); // index into markers (kind 2: move the selected item there)
+    callback remove-selected();
+    // Exact position typed in the selection card: from left wall, from front wall, height,
+    // cabinet depth (current units; "" depth for the seat).
+    callback selected-position-entered(string, string, string, string);
+    callback pin-toggled(); // pin / unpin the selected item (a mirrored pair together)
+    callback selected-kind-chosen(bool); // true: the selected main speaker is a tower
+    callback selected-woofer-entered(string); // a tower's woofer height (current units)
+    callback selected-height-entered(string); // a piece of furniture's height (current units)
+    callback add-item(int); // 0 main speaker (Rust picks the role: L, R, C, …), 1 subwoofer
+    callback add-object(int); // 0 bed, 1 desk, 2 cabinet, 3 door, 4 rug, 5 sofa
+    callback panel-clicked(int); // index into panels: take that panel away
+    callback room-resized(float, float); // dragging the right / back wall, live (width, length)
+    callback room-resize-done();
+    callback room-dims-entered(string, string, string); // typed W, L, H (current units)
+    callback export-layout(); // save room + layout to a file
+    callback import-layout(); // load one
+    callback layout-preset(int);
+    callback arrange(int); // aim seat and speakers at a wall or corner (facing-anchor numbering)
+    callback map-mode-changed(int);
+    callback map-freq-changed(float);
+    callback wave-toggled(bool);
+    callback mode-picked(float); // a room mode in the list was clicked: show it (Hz)
+    callback options-changed(); // mirror-lock, show-reflections, area-index, eq-index or liveliness-index changed
+    callback auto-place();
+    callback undo();
+    callback redo();
+    callback intro-dismissed();
+}
