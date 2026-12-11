@@ -8,11 +8,12 @@
 
 Plan your room, measure with a USB microphone, and let the numbers say which placement really sounds best.
 
-[![Latest release](https://img.shields.io/badge/release-v0.1.1-2563eb?style=flat-square)](https://github.com/gicstin/SweepSpot/releases/latest)
-[![CI](https://github.com/gicstin/SweepSpot/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gicstin/SweepSpot/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/badge/release-v0.1.1-2563eb?style=flat-square)](https://github.com/edgesff/SweepSpot/releases/latest)
+[![CI](https://github.com/edgesff/SweepSpot/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/edgesff/SweepSpot/actions/workflows/ci.yml)
 ![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-4b5563?style=flat-square)
 ![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-b7410e?style=flat-square&logo=rust)
 [![Built with Slint](https://img.shields.io/badge/UI-Slint-2379f4?style=flat-square)](https://slint.dev)
+[![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-6b7280?style=flat-square)](LICENSE.md)
 
 [**Download**](#download) · [Features](#features) · [Quick start](#quick-start) · [Examples](#what-it-tells-you) · [Docs](#documentation) · [Build](#building-from-source)
 
@@ -39,11 +40,11 @@ SweepSpot is a single portable executable: nothing to install, no DLLs to carry 
 
 | Platform | Download | Notes |
 | :-- | :-- | :-- |
-| **Windows**<br><sub>x64</sub> | [sweepspot-windows-x64.exe](https://github.com/gicstin/SweepSpot/releases/latest/download/sweepspot-windows-x64.exe) | Keeps its data in a `SweepSpot data` folder next to it, so both fit on a USB stick. Not code-signed yet: if SmartScreen asks, choose *More info → Run anyway*. |
-| **Linux**<br><sub>x64</sub> | [sweepspot-linux-x64.tar.gz](https://github.com/gicstin/SweepSpot/releases/latest/download/sweepspot-linux-x64.tar.gz) | Talks to PulseAudio / PipeWire. Needs `libxkbcommon-x11-0`, `libfontconfig1` and OpenGL (every desktop install has them). |
-| **macOS**<br><sub>Apple Silicon</sub> | [sweepspot-macos-arm64.tar.gz](https://github.com/gicstin/SweepSpot/releases/latest/download/sweepspot-macos-arm64.tar.gz) | Not signed yet: run `xattr -d com.apple.quarantine sweepspot` once after unpacking. Asks for microphone access on the first measurement. |
+| **Windows**<br><sub>x64</sub> | [sweepspot-windows-x64.exe](https://github.com/edgesff/SweepSpot/releases/latest/download/sweepspot-windows-x64.exe) | Keeps its data in a `SweepSpot data` folder next to it, so both fit on a USB stick. Not code-signed yet: if SmartScreen asks, choose *More info → Run anyway*. |
+| **Linux**<br><sub>x64</sub> | [sweepspot-linux-x64.tar.gz](https://github.com/edgesff/SweepSpot/releases/latest/download/sweepspot-linux-x64.tar.gz) | Talks to PulseAudio / PipeWire. Needs `libxkbcommon-x11-0`, `libfontconfig1` and OpenGL (every desktop install has them). |
+| **macOS**<br><sub>Apple Silicon</sub> | [sweepspot-macos-arm64.tar.gz](https://github.com/edgesff/SweepSpot/releases/latest/download/sweepspot-macos-arm64.tar.gz) | Not signed yet: run `xattr -d com.apple.quarantine sweepspot` once after unpacking. Asks for microphone access on the first measurement. |
 
-Checksums and earlier versions are on the [Releases page](https://github.com/gicstin/SweepSpot/releases). On an Intel Mac, [build from source](#building-from-source).
+Checksums and earlier versions are on the [Releases page](https://github.com/edgesff/SweepSpot/releases). On an Intel Mac, [build from source](#building-from-source).
 
 > [!TIP]
 > No measurement mic yet? Start it with `--demo` and try everything on a simulated room.
@@ -423,5 +424,11 @@ docs/
 
 Written in Rust: DSP in `sph-core`, audio I/O with [cpal](https://github.com/RustAudio/cpal),
 UI with [Slint](https://slint.dev). Slint's royalty-free license requires attribution: the app
-shows the `AboutSlint` widget in its **About** dialog. A license for SweepSpot's own code has
-not been chosen yet.
+shows the `AboutSlint` widget in its **About** dialog.
+
+## License
+
+SweepSpot is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE.md) (see [NOTICE](NOTICE)).
+You are free to use, study, modify, and share it for personal, hobbyist, educational, and other
+noncommercial purposes, provided you keep the license and copyright notices intact. Commercial
+use is not permitted without a separate license from the author.

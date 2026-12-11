@@ -4,6 +4,8 @@ description = "Audio I/O for SweepSpot: synchronized play + record with cpal, pl
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [dependencies]
