@@ -4474,7 +4474,7 @@ dependencies = [
 
 [[package]]
 name = "sph-app"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "directories",
  "embed-resource",
@@ -4491,7 +4491,7 @@ dependencies = [
 
 [[package]]
 name = "sph-audio"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "cpal",
  "rtrb",
@@ -4503,7 +4503,7 @@ dependencies = [
 
 [[package]]
 name = "sph-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "realfft",
  "rustfft",
