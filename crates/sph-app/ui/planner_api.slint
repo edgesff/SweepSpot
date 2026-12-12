@@ -129,15 +129,70 @@ export struct PlannerMode {
     ring: string,
 }
 
+// One iso-height contour line on a sloped or gable ceiling (metres on the floor plan).
+export struct PlannerCeilingContour {
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    // Formatted ceiling height along this line, e.g. "2.5 m" or "8′".
+    label: string,
+    // True when this line marks the 2.0 m / 6′ 7″ standing-headroom boundary.
+    low-headroom: bool,
+}
+
 export global Planner {
     // ---- Room ----
     in-out property <float> room-w: 4.5;
     in-out property <float> room-l: 6.0;
     in-out property <float> room-h: 2.6;
+    in property <float> room-h-high: 2.6;
+    // Floor shape: 0 rectangle, 1 L-shape, 2 U-shape.
+    in property <int> shape-kind: 0;
+    // L-shape cutout corner: 0 Front-left, 1 Front-right, 2 Back-left, 3 Back-right.
+    // U-shape notch side: 0 Front, 1 Back, 2 Left, 3 Right.
+    in property <int> shape-orient: 3;
+    in-out property <float> cut-w: 0;
+    in-out property <float> cut-l: 0;
+    in-out property <float> cut-offset: 0;
+    in property <string> cut-w-text;
+    in property <string> cut-l-text;
+    in property <string> shape-area-label;
+    in property <string> shape-hint;
+    // Cutout rectangle in metres (for canvas masking and live cutout drag handles).
+    in property <bool> has-cutout: false;
+    in property <float> cut-x0: 0;
+    in property <float> cut-y0: 0;
+    in property <float> cut-x1: 0;
+    in property <float> cut-y1: 0;
+    // 0 flat, 1 single-slope (slanted), 2 symmetric gable (cathedral), 3 double gable (4-way attic with flat top).
+    in property <int> ceiling-kind: 0;
+    // Sloped: 0 front wall high, 1 back wall high, 2 left wall high, 3 right wall high.
+    // Gable: 0 ridge front-to-back (slopes to left/right), 1 ridge left-to-right (slopes to front/back).
+    in property <int> ceiling-dir: 1;
+    // Double gable (attic): horizontal slope run from each wall to the flat centre roof, m.
+    in property <float> ceiling-run: 0;
+    in property <string> ceiling-run-text;
+    in property <float> ceiling-flat-frac: 0;
+    in property <string> ceiling-flat-label;
     // The same in the current units, for the edit fields ("4.50" or "14′ 9″").
     in property <string> room-w-text: "4.50";
     in property <string> room-l-text: "6.00";
     in property <string> room-h-text: "2.60";
+    in property <string> room-h-high-text: "2.60";
+    in property <string> ceiling-low-label;
+    in property <string> ceiling-high-label;
+    in property <float> ceiling-angle-deg: 0;
+    in property <string> ceiling-angle-text: "0.0";
+    in property <string> ceiling-angle-label;
+    in property <string> ceiling-pitch-tip;
+    in property <string> ceiling-low-wall-tip;
+    in property <string> ceiling-high-wall-tip;
+    in property <string> ceiling-span-label;
+    in property <string> ceiling-measure-hint;
+    // Fraction (0..1) of the slope run where ceiling height is under 2.0 m (standing headroom).
+    in property <float> ceiling-low-zone-frac: 0;
+    in property <[PlannerCeilingContour]> ceiling-contours;
     in property <string> room-summary; // "4.50 m × 6.00 m × 2.60 m"
 
     // ---- Units ----
@@ -211,6 +266,7 @@ export global Planner {
     // ---- Options ----
     in-out property <bool> mirror-lock: true; // moving L moves R mirrored (and SL/SR, …)
     in-out property <bool> show-reflections: true;
+    in-out property <bool> show-ceiling: true; // ceiling slope contours, arrows & height tags on the plan
     in-out property <int> area-index: 1; // listening area: 0 seat, 1 three seats, 2 five
     in-out property <int> eq-index: 0; // 0 no EQ, 1 EQ cuts only, 2 full room EQ
     in-out property <int> liveliness-index: 1; // room sound: 0 bare, 1 furnished, 2 treated
@@ -282,6 +338,12 @@ export global Planner {
     callback room-resized(float, float); // dragging the right / back wall, live (width, length)
     callback room-resize-done();
     callback room-dims-entered(string, string, string); // typed W, L, H (current units)
+    callback shape-changed(int, int, string, string); // (kind, orient, cut_w_text, cut_l_text)
+    callback cutout-resized(float, float, float); // live canvas cutout handle drag (cut_w, cut_l, offset)
+    callback cutout-resize-done();
+    callback ceiling-changed(int, int, string); // (kind, dir, high/peak/flat height text)
+    callback ceiling-angle-entered(string); // typed slope angle in degrees (updates high/peak height or attic slope run)
+    callback ceiling-run-entered(string); // typed horizontal slope run for 4-way attic ceiling
     callback export-layout(); // save room + layout to a file
     callback import-layout(); // load one
     callback layout-preset(int);

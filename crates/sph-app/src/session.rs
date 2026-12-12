@@ -13,6 +13,7 @@ use sph_core::analysis::Measurement;
 use sph_core::calibration::Calibration;
 use sph_core::channels::Role;
 use sph_core::room::Geometry;
+use sph_core::stereo_sub::StereoSubKind;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -73,6 +74,12 @@ pub struct TakeData {
     /// Room geometry at the time (the demo knows it exactly; otherwise as entered).
     #[serde(default)]
     pub geometry: Option<Geometry>,
+    /// Stereo 2.1 mode used when capturing this take (none, combined 1-pass, or separated 2-pass).
+    #[serde(default)]
+    pub stereo_sub: StereoSubKind,
+    /// Estimated hardware crossover frequency (Hz) for a stereo 2.1 take, if known.
+    #[serde(default)]
+    pub stereo_sub_crossover_hz: Option<f64>,
     #[serde(default)]
     pub provenance: Provenance,
 }
@@ -242,6 +249,8 @@ mod tests {
             moved: Some(vec![0]),
             ref_distance_m: Some(2.5),
             geometry: None,
+            stereo_sub: StereoSubKind::None,
+            stereo_sub_crossover_hz: None,
             provenance: Provenance { input_name: "UMIK-1".into(), ..Default::default() },
         }
     }

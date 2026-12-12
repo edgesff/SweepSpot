@@ -6,21 +6,24 @@
 //! speaker and move another, measure the listening area, align a subwoofer — behaves as it
 //! would at home, and the app can show the true geometry ([`geometry`]) for the room view.
 
-use crate::devices::{demo_channels, DEMO_RATE, DEMO_SURROUND_CHANNELS};
+use crate::devices::{demo_channels, DEMO_RATE, DEMO_STEREO_SUB_ID, DEMO_SURROUND_CHANNELS};
 use crate::engine::{Capture, RunOptions};
 use crate::AudioError;
 use sph_core::channels::default_role;
 use sph_core::plan::Program;
 use sph_core::rng::Rng;
-use sph_core::room::Geometry;
-use sph_core::sim::{simulate_recording, SimRoom};
+use sph_core::room::{Geometry, Point3};
+use sph_core::sim::{simulate_recording, SharedSubSim, SimRoom};
+use std::collections::BTreeMap;
+use std::f64::consts::PI;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
 struct Scene {
     room: SimRoom,
-    seat: sph_core::room::Point3,
+    shared_sub: SharedSubSim,
+    seat: Point3,
     runs: u64,
     rng: Rng,
 }
@@ -37,7 +40,8 @@ fn new_scene(seed: u64) -> Scene {
     let n = DEMO_SURROUND_CHANNELS as usize;
     let roles: Vec<_> = (0..n).map(|ch| default_role(ch, n)).collect();
     let room = SimRoom::with_roles(&roles, seed);
-    Scene { seat: room.mic, room, runs: 0, rng: Rng::new(seed ^ 0xA5A5) }
+    let shared_sub = SimRoom::stereo_shared_sub(seed).shared_sub.expect("shared sub");
+    Scene { seat: room.mic, room, shared_sub, runs: 0, rng: Rng::new(seed ^ 0xA5A5) }
 }
 
 /// Start over with a freshly laid-out room.
@@ -46,12 +50,26 @@ pub fn reset(seed: u64) {
     *guard = Some(new_scene(seed));
 }
 
+/// Mute or unmute the shared subwoofer of [`DEMO_STEREO_SUB_ID`] (used during two-pass stereo 2.1).
+pub fn set_shared_sub_muted(muted: bool) {
+    with_scene(|s| {
+        s.shared_sub.muted = muted;
+    });
+}
+
 /// The user moved these speakers: give each a random 10–40 cm step.
 pub fn move_speakers(channels: &[usize]) {
     with_scene(|s| {
         for &ch in channels {
             let mut rng = s.rng.clone();
             s.room.nudge(ch, &mut rng);
+            if ch == 2 {
+                let dims = s.room.dims;
+                let r = rng.range(0.10, 0.40);
+                let a = rng.range(0.0, 2.0 * PI);
+                let p = s.shared_sub.speaker.pos;
+                s.shared_sub.speaker.pos = dims.clamp(Point3::new(p.x + r * a.cos(), p.y + r * a.sin(), p.z), 0.2);
+            }
             s.rng = rng;
         }
     });
@@ -60,7 +78,7 @@ pub fn move_speakers(channels: &[usize]) {
 /// Put the mic `dx` to the right and `dy` behind the seat (listening-area points).
 pub fn set_mic_offset(dx: f64, dy: f64) {
     with_scene(|s| {
-        s.room.mic = s.room.dims.clamp(sph_core::room::Point3 { x: s.seat.x + dx, y: s.seat.y + dy, z: s.seat.z }, 0.1);
+        s.room.mic = s.room.dims.clamp(Point3 { x: s.seat.x + dx, y: s.seat.y + dy, z: s.seat.z }, 0.1);
     });
 }
 
@@ -71,6 +89,22 @@ pub fn geometry() -> Geometry {
         g.listener = s.seat;
         g
     })
+}
+
+/// The simulated room's true geometry for a specific demo output device.
+pub fn geometry_for(output_id: &str) -> Geometry {
+    if output_id == DEMO_STEREO_SUB_ID {
+        with_scene(|s| {
+            let mut speakers = BTreeMap::new();
+            for (i, sp) in s.room.speakers.iter().take(2).enumerate() {
+                speakers.insert(i, sp.pos);
+            }
+            speakers.insert(2, s.shared_sub.speaker.pos);
+            Geometry { room: s.room.dims, listener: s.seat, speakers }
+        })
+    } else {
+        geometry()
+    }
 }
 
 pub(crate) fn run(
@@ -93,6 +127,9 @@ pub(crate) fn run(
         s.runs += 1;
         let mut room = s.room.clone();
         room.speakers.truncate(channels);
+        if output_id == DEMO_STEREO_SUB_ID {
+            room.shared_sub = Some(s.shared_sub.clone());
+        }
         // Every run has its own noise, latency and clock drift, like real hardware.
         let mut rng = Rng::new(0x5EED_0000 + s.runs);
         room.seed = s.runs;

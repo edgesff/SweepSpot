@@ -21,7 +21,7 @@ mod meter;
 
 pub use devices::{
     find_device, is_demo_id, list_devices, output_format, suggest_microphone, DeviceInfo, OutputFormat, DEMO_ID,
-    DEMO_SURROUND_ID,
+    DEMO_STEREO_SUB_ID, DEMO_SURROUND_ID,
 };
 pub use engine::{play_and_record, play_and_record_with, Capture, RunOptions};
 pub use meter::{InputMeter, MeterReading, Monitor, CLIP_LEVEL};

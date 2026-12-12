@@ -514,7 +514,7 @@ pub fn build_wave_field(hm: &Heatmap, w: usize, h: usize) -> Option<WaveField> {
 }
 
 /// Render one standing-wave animation frame at time `t_secs`:
-/// `value = |p| · cos(phase − ω_vis · t) = re · cos(θ) + im · sin(θ)`.
+/// `value = Re{P · e^{+j ω_vis t}} = |p| · cos(phase + ω_vis · t) = re · cos(θ) − im · sin(θ)`.
 pub fn render_wave_frame(field: &WaveField, t_secs: f64, dark: bool) -> SharedPixelBuffer<Rgba8Pixel> {
     let theta = (t_secs / WAVE_CYCLE_S) * 2.0 * PI;
     let cos_t = theta.cos() as f32;
@@ -529,7 +529,7 @@ pub fn render_wave_frame(field: &WaveField, t_secs: f64, dark: bool) -> SharedPi
             *dst = Rgba8Pixel { r: 0, g: 0, b: 0, a: 0 };
             continue;
         }
-        let v = (r * cos_t + i * sin_t).clamp(-1.0, 1.0);
+        let v = (r * cos_t - i * sin_t).clamp(-1.0, 1.0);
         let mag = v.abs();
         let shaped = (mag * (1.25 - 0.25 * mag)).min(1.0);
         let a = (shaped * base_a * c).round() as u8;

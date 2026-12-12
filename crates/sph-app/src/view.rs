@@ -2,18 +2,27 @@
 //! receiver settings, the signal-chain check and the room view.
 
 use crate::app::{default_geometry, hide_tip, model, set_status, Shared, State, ERROR, OK, SMOOTHING};
-use crate::model::{Position, Take};
+use crate::model::{Eval, Position, Take};
 use crate::plot::{self, channel_color, RoomMarker, TargetMode, View};
 use crate::session::TakeKind;
-use crate::{AppWindow, BestPick, ChipItem, HintItem, LegendItem, PartItem, PositionItem, SettingRow, SpeakerCard};
+use crate::settings::Settings;
+use crate::{
+    AppWindow, BestPick, ChipItem, CrossoverOption, HintItem, LegendItem, PartItem, PositionItem, SettingRow,
+    SpeakerCard,
+};
 use slint::{ComponentHandle, SharedString, Weak};
-use sph_core::assess::{mic_pattern, ComponentKind, SystemView};
+use sph_core::assess::{bass_members, mic_pattern, ComponentKind, SystemView};
 use sph_core::channels::Role;
+use sph_core::crossover::CrossoverRecommendation;
 use sph_core::groupdelay::{longest_ringing, ringing_decays, Ringing, TimeFrequencyMap, BASS_TF, RINGING_DROP_DB};
 use sph_core::insights::{bass_grid, HintKind, SpeakerReport};
 use sph_core::ranking::Verdict;
-use sph_core::room::{bass_map, describe_move, fit, BassMap, Geometry, MapRequest, Point3, PredictMember};
+use sph_core::room::{
+    bass_map, describe_move, fit, BassMap, Ceiling, CutoutCorner, Footprint, Geometry, MapRequest, Point3,
+    PredictMember,
+};
 use sph_core::score::{EqPlan, RINGING_BAD_MS, RINGING_GOOD_MS, SW_BASS, SW_REFLECTIONS, SW_RINGING, SW_TONAL};
+use sph_core::stereo_sub::{phase_deg_at_hz, StereoSubKind};
 use sph_core::sum::{MemberCfg, Xover};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -281,6 +290,18 @@ fn clear_results(ui: &AppWindow) {
     ui.set_current_note("".into());
     ui.set_show_heatmap(false);
     ui.set_has_system(false);
+    ui.set_xover_has_rec(false);
+    ui.set_xover_in_chain(false);
+    ui.set_xover_rec_label("".into());
+    ui.set_xover_rec_index(4);
+    ui.set_xover_is_active(false);
+    ui.set_xover_current_is_good(false);
+    ui.set_xover_capability("".into());
+    ui.set_xover_summary("".into());
+    ui.set_xover_warning("".into());
+    ui.set_xover_options(model(Vec::new()));
+    ui.set_alignment_title("Subwoofer settings for this placement".into());
+    ui.set_alignment_lines(model(Vec::new()));
     ui.set_receiver_rows(model(Vec::new()));
 }
 
@@ -459,7 +480,13 @@ pub fn push_results(ui: &AppWindow, st: &State) {
                     let p = &st.positions[b];
                     p.eval.as_ref()?.assessment.system.as_ref().map(|s| (s, p.name.as_str()))
                 });
-                let plot = plot::build_system(sv, cmp, Some((target, mode)));
+                let (mains, subs) = bass_members(r);
+                let active_fc = if main.data.stereo_sub == StereoSubKind::Separated {
+                    main.data.stereo_sub_crossover_hz
+                } else {
+                    (!mains.is_empty() && !subs.is_empty()).then_some(opts.assess.crossover_hz).flatten()
+                };
+                let plot = plot::build_system(sv, cmp, Some((target, mode)), active_fc);
                 let pts = eval.map_or(1, |e| e.assessment.points.len());
                 let area = if pts > 1 { format!(" · average of {pts} mic points") } else { String::new() };
                 apply_plot(ui, plot, format!("dB · 1/{smoothing:.0} octave · {calibrated}{area}"));
@@ -549,7 +576,7 @@ pub fn push_results(ui: &AppWindow, st: &State) {
     ui.set_parts(model(parts));
 
     // ---- Bass system ----
-    push_system(ui, st, system);
+    push_system(ui, st, pos, eval);
 
     // ---- Receiver settings ----
     let rows: Vec<SettingRow> = r
@@ -838,14 +865,21 @@ fn change_hints(st: &State, sel: usize) -> Vec<HintItem> {
                     label(a)
                 ),
             ));
+        } else if main.data.stereo_sub == StereoSubKind::Combined
+            && main.data.moved.as_ref().is_some_and(|m| m.iter().any(|&ch| main.report.speaker(ch).is_none()))
+        {
+            out.push(hint(5, format!("Since {prev_name}: Subwoofer moved (main speakers stayed put).")));
         }
     }
     out
 }
 
-fn push_system(ui: &AppWindow, st: &State, system: Option<&SystemView>) {
-    let Some(sv) = system else {
+fn push_system(ui: &AppWindow, st: &State, pos: &Position, eval: Option<&Eval>) {
+    let Some(sv) = eval.and_then(|e| e.assessment.system.as_ref()) else {
         ui.set_has_system(false);
+        ui.set_xover_has_rec(false);
+        ui.set_xover_in_chain(false);
+        ui.set_xover_options(model(Vec::new()));
         return;
     };
     ui.set_has_system(true);
@@ -866,32 +900,95 @@ fn push_system(ui: &AppWindow, st: &State, system: Option<&SystemView>) {
     ui.set_system_lines(model(lines.into_iter().map(SharedString::from).collect()));
     ui.set_system_hints(model(sv.notes.iter().map(|n| hint(5, n.clone())).collect()));
 
-    // Subwoofer settings, in receiver language.
     let c = st.options().speed_of_sound();
-    let label = |ch: usize| {
-        st.selected
-            .and_then(|s| st.positions.get(s))
-            .and_then(|p| p.speaker(ch))
-            .map_or_else(|| format!("Ch {}", ch + 1), |s| s.label.clone())
+    let (mains, subs) = bass_members(pos.report());
+    let has_mains_and_sub = !mains.is_empty() && !subs.is_empty();
+    let is_separated_21 = pos.main().data.stereo_sub == StereoSubKind::Separated;
+    let hw_fc = pos.main().data.stereo_sub_crossover_hz.unwrap_or(80.0);
+    let active_fc = if is_separated_21 { None } else { st.settings.crossover_hz() };
+
+    // Recommended crossover card (when both mains and subwoofer are present).
+    if !has_mains_and_sub {
+        ui.set_xover_has_rec(false);
+        ui.set_xover_in_chain(false);
+        ui.set_xover_options(model(Vec::new()));
+    } else if is_separated_21 {
+        ui.set_xover_has_rec(false);
+        ui.set_xover_in_chain(true);
+        ui.set_xover_in_chain_text(
+            format!(
+                "Hardware crossover (~{hw_fc:.0} Hz) is built into your stereo 2.1 chain — adjust the \
+                 subwoofer's own crossover knob and compare positions to test different frequencies."
+            )
+            .into(),
+        );
+        ui.set_xover_options(model(Vec::new()));
+    } else if active_fc.is_none() {
+        ui.set_xover_has_rec(false);
+        ui.set_xover_in_chain(true);
+        ui.set_xover_in_chain_text(
+            "Crossover recommendation is paused while “In the chain” is selected. Measure full-range and \
+             pick a crossover frequency under Setup → Crossover to compare 50–120 Hz."
+                .into(),
+        );
+        ui.set_xover_options(model(Vec::new()));
+    } else if let Some(rec) = eval.and_then(|e| e.crossover.as_ref()) {
+        push_crossover_rec(ui, pos, rec, c);
+    } else {
+        ui.set_xover_has_rec(false);
+        ui.set_xover_in_chain(false);
+        ui.set_xover_options(model(Vec::new()));
+    }
+
+    // Subwoofer settings: receiver distance for discrete subs, phase/move/gain for stereo 2.1.
+    let label = |ch: usize| pos.speaker(ch).map_or_else(|| format!("Ch {}", ch + 1), |s| s.label.clone());
+    let align_title = if is_separated_21 {
+        format!("Subwoofer settings for this placement (stereo 2.1, ~{hw_fc:.0} Hz hardware crossover)")
+    } else {
+        match active_fc {
+            Some(fc) if has_mains_and_sub => format!("Subwoofer settings for this placement (at {fc:.0} Hz crossover)"),
+            _ => "Subwoofer settings for this placement".to_string(),
+        }
     };
+    ui.set_alignment_title(align_title.into());
     let mut align = Vec::new();
     if let Some(a) = &sv.alignment {
         for s in &a.subs {
             let mut parts = Vec::new();
             if s.delay_ms.abs() >= 0.25 {
                 let m = s.delay_ms.abs() * c / 1000.0;
-                parts.push(format!(
-                    "delay {:+.2} ms (on a receiver: set its distance {:.2} m {})",
-                    s.delay_ms,
-                    m,
-                    if s.delay_ms > 0.0 { "shorter" } else { "longer" }
-                ));
+                if is_separated_21 {
+                    let deg = phase_deg_at_hz(s.delay_ms, hw_fc);
+                    parts.push(format!(
+                        "timing {:+.2} ms (phase dial ~{:+.0}° at {:.0} Hz, or move sub {:.2} m {})",
+                        s.delay_ms,
+                        deg,
+                        hw_fc,
+                        m,
+                        if s.delay_ms > 0.0 { "farther" } else { "closer" }
+                    ));
+                } else {
+                    parts.push(format!(
+                        "delay {:+.2} ms (on a receiver: set its distance {:.2} m {})",
+                        s.delay_ms,
+                        m,
+                        if s.delay_ms > 0.0 { "shorter" } else { "longer" }
+                    ));
+                }
             }
             if s.invert {
-                parts.push("polarity inverted (180°)".to_string());
+                parts.push(if is_separated_21 {
+                    "flip phase switch (180°)".to_string()
+                } else {
+                    "polarity inverted (180°)".to_string()
+                });
             }
             if s.gain_db.abs() >= 0.5 {
-                parts.push(format!("level {:+.1} dB", s.gain_db));
+                parts.push(if is_separated_21 {
+                    format!("sub volume {:+.1} dB", s.gain_db)
+                } else {
+                    format!("level {:+.1} dB", s.gain_db)
+                });
             }
             if parts.is_empty() {
                 align.push(format!("{}: already right as it is.", label(s.channel)));
@@ -905,6 +1002,92 @@ fn push_system(ui: &AppWindow, st: &State, system: Option<&SystemView>) {
         ));
     }
     ui.set_alignment_lines(model(align.into_iter().map(SharedString::from).collect()));
+}
+
+fn push_crossover_rec(ui: &AppWindow, pos: &Position, rec: &CrossoverRecommendation, c: f64) {
+    ui.set_xover_has_rec(true);
+    ui.set_xover_in_chain(false);
+    ui.set_xover_rec_label(format!("{:.0} Hz", rec.recommended_hz).into());
+    ui.set_xover_rec_index(Settings::index_for_crossover_hz(rec.recommended_hz).unwrap_or(4));
+    ui.set_xover_is_active(rec.current_index == Some(rec.recommended_index));
+    ui.set_xover_current_is_good(rec.current_is_good);
+    ui.set_xover_capability(rec.capability_line.clone().into());
+    ui.set_xover_summary(rec.summary.clone().into());
+    ui.set_xover_warning(rec.warning.clone().unwrap_or_default().into());
+
+    let opts: Vec<CrossoverOption> = rec
+        .candidates
+        .iter()
+        .enumerate()
+        .map(|(idx, cand)| {
+            let is_rec = idx == rec.recommended_index;
+            let is_active = rec.current_index == Some(idx);
+            let has_caution = !cand.cautions.is_empty();
+            let (tag, tag_kind) = if is_rec {
+                ("Best".to_string(), 1)
+            } else if let Some(first) = cand.cautions.first() {
+                (first.short_label().to_string(), 3)
+            } else if is_active {
+                ("Active".to_string(), 2)
+            } else {
+                (String::new(), 0)
+            };
+
+            let mut tip = format!("{:.0} Hz (LR24)", cand.freq_hz);
+            if is_rec && is_active {
+                tip.push_str(" · Recommended & active");
+            } else if is_rec {
+                tip.push_str(" · Recommended");
+            } else if is_active {
+                tip.push_str(" · Currently active");
+            }
+            let _ = write!(
+                tip,
+                "\nPlacement score: {:.0} · Bass smoothness: ±{:.1} dB",
+                cand.assess_score, cand.roughness_db
+            );
+            if let Some(cdb) = cand.consistency_db {
+                let _ = write!(tip, " · Seat spread: ±{cdb:.1} dB");
+            }
+            if let Some(r_ms) = cand.ringing_ms {
+                let _ = write!(tip, "\nBass decay: {r_ms:.0} ms");
+            }
+            if let Some(al) = &cand.alignment {
+                for s in &al.subs {
+                    let sub_name =
+                        pos.speaker(s.channel).map_or_else(|| format!("Ch {}", s.channel + 1), |sp| sp.label.clone());
+                    let m = s.delay_ms.abs() * c / 1000.0;
+                    let dir = if s.delay_ms > 0.0 { "shorter" } else { "longer" };
+                    let pol = if s.invert { ", inverted" } else { "" };
+                    let _ =
+                        write!(tip, "\n{sub_name}: {:+.2} ms ({m:.2} m {dir}){pol}, {:+.1} dB", s.delay_ms, s.gain_db);
+                }
+                let _ = write!(tip, "\nCrossover summation: {:+.1} dB", al.efficiency_after_db);
+            }
+            if let Some(detail) = &cand.caution_detail {
+                let _ = write!(tip, "\nCaution: {detail}.");
+            }
+            if is_active {
+                tip.push_str("\nCurrently applied.");
+            } else {
+                let _ = write!(tip, "\nClick to switch to {:.0} Hz.", cand.freq_hz);
+            }
+
+            CrossoverOption {
+                freq_label: format!("{:.0} Hz", cand.freq_hz).into(),
+                rough_label: format!("±{:.1} dB", cand.roughness_db).into(),
+                score: cand.assess_score as f32,
+                tag: tag.into(),
+                tag_kind,
+                is_active,
+                is_recommended: is_rec,
+                has_caution,
+                settings_index: Settings::index_for_crossover_hz(cand.freq_hz).unwrap_or(4),
+                tip: tip.into(),
+            }
+        })
+        .collect();
+    ui.set_xover_options(model(opts));
 }
 
 /// The frequencies that ring longest in a time–frequency map made with bandwidth `q`.
@@ -1035,13 +1218,35 @@ fn display_geometry(st: &State) -> Geometry {
 fn channels_to_place(st: &State) -> Vec<usize> {
     match st.selected.and_then(|s| st.positions.get(s)) {
         Some(p) => p.report().speakers.iter().map(|s| s.channel).collect(),
-        None => st.enabled_channels(),
+        None => {
+            let mut list = st.enabled_channels();
+            if st.stereo_sub_mode() == StereoSubKind::Separated {
+                let vsub = st.virtual_sub_channel();
+                if !list.contains(&vsub) {
+                    list.push(vsub);
+                }
+            }
+            list
+        }
     }
 }
 
 /// What a click on the room places: the seat, then every speaker.
 pub fn place_targets(st: &State) -> Vec<(usize, String)> {
-    channels_to_place(st).into_iter().map(|ch| (ch, st.label(ch))).collect()
+    let sel_pos = st.selected.and_then(|s| st.positions.get(s));
+    channels_to_place(st)
+        .into_iter()
+        .map(|ch| {
+            let label = sel_pos.and_then(|p| p.speaker(ch).map(|s| s.label.clone())).unwrap_or_else(|| {
+                if ch == st.virtual_sub_channel() && st.stereo_sub_mode() == StereoSubKind::Separated {
+                    "Subwoofer (2.1)".to_string()
+                } else {
+                    st.label(ch)
+                }
+            });
+            (ch, label)
+        })
+        .collect()
 }
 
 /// What the map can move: (index of the member, mirror member, label).
@@ -1090,13 +1295,20 @@ struct RoomJob {
 
 fn room_job(st: &State) -> Result<RoomJob, String> {
     let p = st.selected.and_then(|s| st.positions.get(s)).ok_or("Select a position.")?;
+    if p.main().data.stereo_sub == StereoSubKind::Combined {
+        return Err("In Combined stereo 2.1 mode, the subwoofer's bass is mixed into Left and Right, so the \
+             room model cannot tell which bass came from the sub. Switch Setup → Shared sub (2.1) to \
+             \u{201c}Separate (2 passes)\u{201d} to map subwoofer positions."
+            .to_string());
+    }
     let geometry = current_geometry(st).ok_or(
         "Enter the room: type its size above, then click where the seat and each speaker are \
          (the list on the left says what the next click places).",
     )?;
     let sv = selected_system(st).ok_or("This position has no bass system to predict.")?;
     if let Some(ch) = sv.channels.iter().find(|c| !geometry.speakers.contains_key(c)) {
-        return Err(format!("Place {} in the room first.", st.label(*ch)));
+        let name = p.speaker(*ch).map_or_else(|| st.label(*ch), |s| s.label.clone());
+        return Err(format!("Place {name} in the room first."));
     }
     let targets = map_targets(st);
     let (moving, mirror, label) = targets
@@ -1113,8 +1325,9 @@ fn room_job(st: &State) -> Result<RoomJob, String> {
         .map(|s| (s.channel, s.bass_db.clone()))
         .collect();
     let opts = st.options();
+    let assess_opts = opts.assess_for(&main.data);
     let subs: Vec<usize> = sv.channels.iter().copied().filter(|c| p.speaker(*c).is_some_and(|s| s.is_sub)).collect();
-    let fc = opts.assess.crossover_hz.filter(|_| !subs.is_empty());
+    let fc = assess_opts.crossover_hz.filter(|_| !subs.is_empty());
     let cfgs: Vec<MemberCfg> = match &sv.alignment {
         Some(a) => a.cfg.clone(),
         None => sv
@@ -1265,6 +1478,81 @@ pub fn push_room(ui: &AppWindow, st: &State) {
     ui.set_room_w(format!("{:.2}", g.room.width).into());
     ui.set_room_l(format!("{:.2}", g.room.length).into());
     ui.set_room_h(format!("{:.2}", g.room.height).into());
+    let (ckind, cdir, chigh) = match g.room.ceiling {
+        Ceiling::Flat => (0, 1, g.room.height),
+        Ceiling::Slanted { high_wall, high_height } => (1, high_wall.index() as i32, high_height),
+        Ceiling::Gable { ridge, peak_height } => (2, ridge.index() as i32, peak_height),
+        Ceiling::DoubleGable { flat_height, .. } => (3, 0, flat_height),
+    };
+    let ang = g.room.slope_angle_deg();
+    let span = g.room.slope_span();
+    let (crun, cflat_frac) = match g.room.ceiling {
+        Ceiling::DoubleGable { slope_run, .. } => {
+            let half_min = 0.5 * g.room.width.min(g.room.length);
+            let run = slope_run.clamp(0.05, half_min);
+            let frac = ((1.0 - run / half_min.max(1e-6)) * 0.85).clamp(0.0, 0.82) as f32;
+            (run, frac)
+        }
+        _ => (0.0, 0.0),
+    };
+    let hint = match g.room.ceiling {
+        Ceiling::Flat => String::new(),
+        Ceiling::Slanted { high_wall, .. } => format!(
+            "Measure straight up at the {} (low) and {} (high) walls, or enter the angle.",
+            high_wall.opposite().name(),
+            high_wall.name()
+        ),
+        Ceiling::Gable { ridge, .. } => {
+            let eaves = match ridge {
+                sph_core::room::RidgeAxis::FrontToBack => "Left & Right",
+                sph_core::room::RidgeAxis::LeftToRight => "Front & Back",
+            };
+            format!("Measure at the {eaves} walls and the centre ridge peak, or enter the angle.")
+        }
+        Ceiling::DoubleGable { slope_run, .. } => {
+            let fw = (g.room.width - 2.0 * slope_run).max(0.0);
+            let fl = (g.room.length - 2.0 * slope_run).max(0.0);
+            if fw > 0.05 && fl > 0.05 {
+                format!("4-way attic ceiling with flat centre {fw:.2} × {fl:.2} m.")
+            } else {
+                "4-way pyramid hip ceiling.".to_string()
+            }
+        }
+    };
+    let (skind, sorient, cw, cl) = match g.room.footprint {
+        Footprint::Rectangle => (0, CutoutCorner::BackRight.index() as i32, 0.0, 0.0),
+        Footprint::LShape { corner, cut_width, cut_length } => (1, corner.index() as i32, cut_width, cut_length),
+        Footprint::UShape { side, notch_width, notch_depth, .. } => (2, side.index() as i32, notch_width, notch_depth),
+    };
+    ui.set_room_ceiling_kind(ckind);
+    ui.set_room_ceiling_dir(cdir);
+    ui.set_room_h_high(format!("{:.2}", chigh).into());
+    ui.set_room_h_lo_num(g.room.min_height() as f32);
+    ui.set_room_h_hi_num(g.room.max_height() as f32);
+    ui.set_room_ceiling_angle(format!("{ang:.1}").into());
+    ui.set_room_ceiling_run(format!("{crun:.2}").into());
+    ui.set_room_ceiling_flat_frac(cflat_frac);
+    ui.set_room_ceiling_angle_label(if g.room.is_flat() { "".into() } else { format!("{ang:.1}°").into() });
+    ui.set_room_ceiling_span_label(if span > 0.0 { format!("{span:.2} m").into() } else { "".into() });
+    ui.set_room_ceiling_hint(hint.into());
+    ui.set_room_shape_kind(skind);
+    ui.set_room_shape_orient(sorient);
+    ui.set_room_cut_w(format!("{cw:.2}").into());
+    ui.set_room_cut_l(format!("{cl:.2}").into());
+    ui.set_room_w_num(g.room.width as f32);
+    ui.set_room_l_num(g.room.length as f32);
+    if let Some([x0, y0, x1, y1]) = g.room.cutout_rect() {
+        ui.set_room_cut_x0(x0 as f32);
+        ui.set_room_cut_y0(y0 as f32);
+        ui.set_room_cut_x1(x1 as f32);
+        ui.set_room_cut_y1(y1 as f32);
+    } else {
+        ui.set_room_cut_x0(0.0);
+        ui.set_room_cut_y0(0.0);
+        ui.set_room_cut_x1(0.0);
+        ui.set_room_cut_y1(0.0);
+    }
+    ui.set_room_shape_area_label(format!("{:.1} m²", g.room.floor_area()).into());
     ui.set_room_aspect((g.room.width / g.room.length) as f32);
     ui.set_room_entered(current_geometry(st).is_some());
 
@@ -1288,7 +1576,15 @@ pub fn push_room(ui: &AppWindow, st: &State) {
             })
         })
         .collect();
-    let img = plot::room_image(&g.room, &g.listener, &mic_points, &markers, map, ui.get_is_dark());
+    let img = plot::room_image(
+        &g.room,
+        &g.listener,
+        &mic_points,
+        &markers,
+        map,
+        ui.get_is_dark(),
+        ui.get_room_show_ceiling(),
+    );
     ui.set_room_image(img);
     let mut legend: Vec<LegendItem> = targets
         .iter()

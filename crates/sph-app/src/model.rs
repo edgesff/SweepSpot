@@ -6,14 +6,16 @@
 
 use crate::session::{PositionData, TakeData, TakeKind};
 use sph_core::analysis::Measurement;
-use sph_core::assess::{assess, AssessOptions, Assessment, TakeInput};
+use sph_core::assess::{assess, within_run_scale, AssessOptions, Assessment, TakeInput};
 use sph_core::calibration::Calibration;
 use sph_core::channels::Role;
+use sph_core::crossover::{recommend_crossover, CrossoverRecommendation, DEFAULT_CANDIDATES_HZ};
 use sph_core::groupdelay::{group_delay, time_frequency_map, GroupDelay, TimeFrequencyMap};
 use sph_core::insights::{build_report, build_report_reference_last, MeasurementReport, ReportOptions, SpeakerReport};
-use sph_core::linking::{link, propagate_distances, Link};
+use sph_core::linking::{link, link_with_min_hz, propagate_distances, Link};
 use sph_core::ranking::{common_points, from_pair, from_repeats, pooled_sigma, rank, Candidate, NoiseSample, Ranked};
 use sph_core::response::log_grid;
+use sph_core::stereo_sub::StereoSubKind;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
@@ -30,8 +32,26 @@ impl Options {
             channel_count: data.channel_count,
             roles: data.roles.clone(),
             ref_distance_m: data.ref_distance_m,
+            stereo_sub: data.stereo_sub,
             ..self.report.clone()
         }
+    }
+
+    pub fn assess_for(&self, data: &TakeData) -> AssessOptions {
+        let mut ao = self.assess.clone();
+        match data.stereo_sub {
+            StereoSubKind::None => {}
+            StereoSubKind::Combined => {
+                ao.shared_sub = true;
+                ao.crossover_hz = None;
+            }
+            StereoSubKind::Separated => {
+                // The hardware crossover is already baked into the separated mains & sub captures.
+                ao.crossover_hz = None;
+                ao.align_crossover_hz = data.stereo_sub_crossover_hz;
+            }
+        }
+        ao
     }
 
     pub fn speed_of_sound(&self) -> f64 {
@@ -71,8 +91,9 @@ impl Take {
 
     fn derive(&mut self, cal: Option<&Calibration>, opts: &Options, ro: &ReportOptions) {
         self.alt = build_report_reference_last(&self.data.measurement, &self.report, cal, ro);
-        let a = assess(&[self.input(cal)], &opts.assess).score;
-        let b = self.alt_input(cal).map(|t| assess(&[t], &opts.assess).score);
+        let ao = opts.assess_for(&self.data);
+        let a = assess(&[self.input(cal)], &ao).score;
+        let b = self.alt_input(cal).map(|t| assess(&[t], &ao).score);
         self.single = Some((a, b));
         if let Some(d) = self.data.ref_distance_m {
             let c = opts.speed_of_sound();
@@ -108,6 +129,9 @@ impl Take {
 pub struct Eval {
     /// Assessment on the mic points every position shares (the fair comparison).
     pub assessment: Assessment,
+    /// Recommended crossover evaluation across standard frequencies (when mains + sub exist
+    /// and a virtual crossover is active).
+    pub crossover: Option<CrossoverRecommendation>,
     pub sigma: f64,
     pub p_best: f64,
     pub verdict: sph_core::ranking::Verdict,
@@ -279,7 +303,13 @@ pub fn link_take(new: &mut Take, prev: Option<&Take>, cal: Option<&Calibration>,
         (None, _) => new.data.measurement.speakers.iter().map(|s| s.channel).collect(),
     };
     let c = opts.speed_of_sound();
-    let l = link(&prev.data.measurement, cal, &new.data.measurement, cal, &declared, &new.subs(), c);
+    let combined_sub =
+        new.data.stereo_sub == StereoSubKind::Combined || prev.data.stereo_sub == StereoSubKind::Combined;
+    let l = if combined_sub {
+        link_with_min_hz(&prev.data.measurement, cal, &new.data.measurement, cal, &declared, &new.subs(), c, 250.0)
+    } else {
+        link(&prev.data.measurement, cal, &new.data.measurement, cal, &declared, &new.subs(), c)
+    };
     if new.data.ref_distance_m.is_none() && !prev.distances.is_empty() {
         if let Some(d) = propagate_distances(&prev.distances, &l, &new.data.measurement, c) {
             new.distances = d;
@@ -319,12 +349,14 @@ pub fn evaluate(positions: &mut [Position], cal: Option<&Calibration>, opts: &Op
         if p.eval.is_none() || p.eval_key.as_ref() != Some(&key) {
             let takes: Vec<TakeInput> =
                 p.takes.iter().filter(|t| use_points.contains(&t.data.point)).map(|t| t.input(cal)).collect();
-            let mut ao = opts.assess.clone();
+            let mut ao = opts.assess_for(&p.main().data);
             ao.stereo_angle_deg = stereo_angle(p.main());
             let assessment = assess(&takes, &ao);
+            let crossover = recommend_crossover(&takes, &ao, &DEFAULT_CANDIDATES_HZ);
             let extra_points = p.points().iter().any(|pt| !use_points.contains(pt));
             p.eval = Some(Eval {
                 assessment,
+                crossover,
                 sigma: 0.0,
                 p_best: 0.0,
                 verdict: sph_core::ranking::Verdict::Only,
@@ -332,12 +364,19 @@ pub fn evaluate(positions: &mut [Position], cal: Option<&Calibration>, opts: &Op
             });
             p.eval_key = Some(key);
         }
-        // Noise evidence.
+        // Noise evidence on the Assessment::score scale:
+        // 1. Within-run reference re-sweep, inflated by √K_eff to extrapolate 1 re-swept channel
+        //    to full-system variance (with reduced weight so true repeats dominate when present).
         for t in &p.takes {
             if let Some((a, Some(b))) = t.single {
-                samples.push(from_pair(a, b));
+                let scale = within_run_scale(&t.report);
+                let mut s = from_pair(a, b);
+                s.sigma *= scale;
+                s.weight = 1.0 / scale;
+                samples.push(s);
             }
         }
+        // 2. True repeated takes at the same mic point.
         let mut per_point: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
         for t in &p.takes {
             if let Some((a, _)) = t.single {
@@ -346,28 +385,14 @@ pub fn evaluate(positions: &mut [Position], cal: Option<&Calibration>, opts: &Op
         }
         samples.extend(per_point.values().filter_map(|v| from_repeats(v)));
     }
-    // Speakers that did not move between placements: their own scores should not change.
-    for i in 1..positions.len() {
-        let (before, after) = positions.split_at(i);
-        let cur = after[0].main();
-        let Some(l) = &cur.link else { continue };
-        let prev = before[i - 1].main();
-        for c in l.changes.iter().filter(|c| c.unchanged) {
-            let a = cur.report.speakers.iter().find(|s| s.channel == c.channel).map(|s| s.score.total);
-            let b = prev.report.speakers.iter().find(|s| s.channel == c.channel).map(|s| s.score.total);
-            if let (Some(a), Some(b)) = (a, b) {
-                samples.push(NoiseSample { weight: 0.5, ..from_pair(a, b) });
-            }
-        }
-    }
     let sigma_take = pooled_sigma(&samples);
     let evidence = samples.iter().map(|s| s.weight).sum();
     let cands: Vec<Candidate> = positions
         .iter()
         .map(|p| {
             let e = p.eval.as_ref().expect("assessed above");
-            let pts = e.assessment.points.len().max(1) as f64;
-            Candidate { score: e.assessment.score, repeats: e.assessment.takes as f64 / pts }
+            let pts = e.assessment.points.len().max(1);
+            Candidate { score: e.assessment.score, repeats: e.assessment.takes as f64 / pts as f64, points: pts }
         })
         .collect();
     let ranked = rank(&cands, sigma_take, 0x5EED_0F5C);
@@ -410,6 +435,8 @@ mod tests {
             moved,
             ref_distance_m: ref_d,
             geometry: Some(room.geometry()),
+            stereo_sub: StereoSubKind::None,
+            stereo_sub_crossover_hz: None,
             provenance: Provenance { input_name: "sim".into(), ..Default::default() },
         }
     }
@@ -466,6 +493,10 @@ mod tests {
         let sys = positions[0].eval.as_ref().unwrap().assessment.system.as_ref().unwrap();
         assert!(sys.label.contains("Sub"), "{}", sys.label);
         assert!(sys.alignment.is_some());
+        let xrec = positions[0].eval.as_ref().unwrap().crossover.as_ref().unwrap();
+        assert_eq!(xrec.candidates.len(), DEFAULT_CANDIDATES_HZ.len());
+        assert!(DEFAULT_CANDIDATES_HZ.contains(&xrec.recommended_hz));
+        assert!(!xrec.summary.is_empty());
 
         // Save, reopen, re-derive: identical scores.
         let file = SessionFile::new(positions.iter().map(|p| p.to_data()).collect(), 3, None, None);
@@ -488,5 +519,75 @@ mod tests {
         }
         // Impulse responses are stored as f32: agreement to float precision, not bit-exact.
         assert!((again.sigma_take - ranking.sigma_take).abs() < 1e-6, "{} vs {}", again.sigma_take, ranking.sigma_take);
+    }
+
+    #[test]
+    fn stereo_21_separated_and_combined_round_trip_in_model() {
+        use sph_core::stereo_sub::extract_stereo_sub;
+
+        let o = opts();
+        let mut room = SimRoom::stereo_shared_sub(88);
+        let plan = MeasurementPlan::new(48_000, &[0, 1], &PlanSettings::default()).unwrap();
+
+        // Pass 1 (sub off) & Pass 2 (sub on) for Position 1.
+        let mut pass1_room = room.clone();
+        pass1_room.shared_sub.as_mut().unwrap().muted = true;
+        pass1_room.seed += 1;
+        let m_mains = analyze(
+            &simulate_recording(&plan.program(), &pass1_room),
+            pass1_room.input_rate,
+            &plan,
+            &AnalysisSettings::default(),
+        )
+        .unwrap();
+        let m_full1 =
+            analyze(&simulate_recording(&plan.program(), &room), room.input_rate, &plan, &AnalysisSettings::default())
+                .unwrap();
+        let sep1 = extract_stereo_sub(&m_mains, &m_full1, 0, 1, 2).expect("sep1");
+
+        // Position 2: move only the sub, reuse mains-only baseline (sub crawl!).
+        room.shared_sub.as_mut().unwrap().speaker.pos = Point3::new(3.8, 5.1, 0.3);
+        room.seed += 2;
+        let m_full2 =
+            analyze(&simulate_recording(&plan.program(), &room), room.input_rate, &plan, &AnalysisSettings::default())
+                .unwrap();
+        let sep2 = extract_stereo_sub(&m_mains, &m_full2, 0, 1, 2).expect("sep2");
+
+        let make_sep = |sep: sph_core::stereo_sub::SeparateSubResult, moved: Option<Vec<usize>>| TakeData {
+            measurement: sep.measurement,
+            kind: TakeKind::New,
+            point: 0,
+            channel_count: 3,
+            roles: vec![Role::Left, Role::Right, Role::Sub],
+            moved,
+            ref_distance_m: Some(2.5),
+            geometry: Some(room.geometry()),
+            stereo_sub: StereoSubKind::Separated,
+            stereo_sub_crossover_hz: Some(sep.estimated_crossover_hz),
+            provenance: Provenance { input_name: "sim".into(), ..Default::default() },
+        };
+
+        let p1 = Position::new("Position 1".into(), Take::new(make_sep(sep1, None), None, &o));
+        let mut t2 = Take::new(make_sep(sep2, Some(vec![2])), None, &o);
+        link_take(&mut t2, Some(&p1.takes[0]), None, &o);
+        assert!(!t2.link.as_ref().unwrap().mic_moved_suspected);
+        assert!(t2.link.as_ref().unwrap().anchor.is_some());
+
+        let mut positions = vec![p1, Position::new("Position 2".into(), t2)];
+        evaluate(&mut positions, None, &o, 1);
+        let e0 = positions[0].eval.as_ref().unwrap();
+        assert!(e0.crossover.is_none(), "separated stereo 2.1 must not run virtual crossover rec");
+        let sv = e0.assessment.system.as_ref().unwrap();
+        assert_eq!(sv.channels, vec![0, 1, 2]);
+        assert!(sv.alignment.is_some());
+
+        // Session round-trip preserves StereoSubKind::Separated and identical scores.
+        let file = SessionFile::new(positions.iter().map(|p| p.to_data()).collect(), 3, None, None);
+        let back = parse(&serde_json::to_vec(&file).unwrap()).unwrap();
+        let mut reopened: Vec<Position> =
+            back.positions.into_iter().filter_map(|d| Position::from_data(d, None, &o)).collect();
+        evaluate(&mut reopened, None, &o, 1);
+        assert_eq!(reopened[0].main().data.stereo_sub, StereoSubKind::Separated);
+        assert!((reopened[0].score().unwrap() - positions[0].score().unwrap()).abs() < 1e-6);
     }
 }

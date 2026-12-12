@@ -18,6 +18,7 @@ use crate::response::{band_mean_db, log_grid, Spectrum};
 use crate::score::{
     bass_low_edge_hz, bass_roughness, symmetry_quality, EarlyReflections, EqPlan, SpeakerScore, TonalFit,
 };
+use crate::stereo_sub::{detect_shared_sub, SharedSubDetection, StereoSubKind};
 use crate::timing::analytic_envelope;
 use crate::{lin_to_db, SPEED_OF_SOUND};
 
@@ -43,6 +44,8 @@ pub struct ReportOptions {
     /// Preferred in-room response used for the target comparison.
     pub target: TargetCurve,
     pub eq_plan: EqPlan,
+    /// Stereo 2.1 handling when a subwoofer is fed automatically from L/R.
+    pub stereo_sub: StereoSubKind,
 }
 
 impl Default for ReportOptions {
@@ -58,6 +61,7 @@ impl Default for ReportOptions {
             roles: Vec::new(),
             target: TargetCurve::default(),
             eq_plan: EqPlan::None,
+            stereo_sub: StereoSubKind::None,
         }
     }
 }
@@ -109,7 +113,7 @@ pub struct SpeakerReport {
     pub curve_db: Vec<f64>,
     /// 1/6-octave response on [`bass_grid`], dB (calibrated).
     pub bass_db: Vec<f64>,
-    /// 1/3-octave level 300 Hz–3 kHz (subs: 40–100 Hz), dB (absolute, uncalibrated scale).
+    /// 1/3-octave level 300 Hz–3 kHz (subs: 40–100 Hz), dB (calibrated when a mic calibration is supplied).
     pub level_abs_db: f64,
     /// Arrival relative to the reference speaker, ms.
     pub delay_ms: f64,
@@ -174,6 +178,8 @@ pub struct MeasurementReport {
     pub channel_settings: Vec<ChannelSetting>,
     /// Signal-chain observations (bass management, distortion, …).
     pub chain_notes: Vec<String>,
+    /// Shared stereo-fed subwoofer detection (when measuring stereo L/R without a discrete sub).
+    pub shared_sub: Option<SharedSubDetection>,
     pub clock_drift_ppm: f64,
     pub latency_ms: f64,
     pub repeatability_db: Option<f64>,
@@ -304,10 +310,20 @@ fn speaker_report(
     cal: Option<&Calibration>,
     opts: &ReportOptions,
     grid: &[f64],
+    shared_sub_fc: Option<f64>,
 ) -> SpeakerReport {
     let c = opts.speed_of_sound;
     let role = opts.role(cap.channel);
-    let label = role_label(cap.channel, opts.channel_count.max(cap.channel + 1), role);
+    let label = if opts.stereo_sub == StereoSubKind::Separated {
+        match role {
+            Role::Left => "Left".to_string(),
+            Role::Right => "Right".to_string(),
+            Role::Sub => "Subwoofer (2.1)".to_string(),
+            _ => role_label(cap.channel, opts.channel_count.max(cap.channel + 1), role),
+        }
+    } else {
+        role_label(cap.channel, opts.channel_count.max(cap.channel + 1), role)
+    };
     let is_sub = role.is_sub();
     let is_reference = cap.channel == m.reference_channel;
     let spec = Spectrum::from_ir(&cap.ir, m.fs, 32_768);
@@ -363,27 +379,46 @@ fn speaker_report(
 
     let mut notes = Vec::new();
     if let Some(d) = dip {
+        let from_shared_sub = !is_sub && shared_sub_fc.is_some_and(|fc| d.freq_hz <= fc * 1.25);
         notes.push(Hint::new(
             HintKind::Dip,
-            format!(
-                "Dip of {:.0} dB at {:.0} Hz. Typical of a boundary about {:.2} m from the speaker \
-                 (wall behind or beside it, or the floor), or of a room-mode null at the seat. \
-                 Moving the speaker 15–30 cm toward or away from that boundary moves a boundary dip; \
-                 a mode null moves with the seat instead.",
-                d.level_db,
-                d.freq_hz,
-                c / (4.0 * d.freq_hz)
-            ),
+            if let Some(fc) = shared_sub_fc.filter(|_| from_shared_sub) {
+                format!(
+                    "Dip of {:.0} dB at {:.0} Hz (in the shared subwoofer's range, below ~{fc:.0} Hz). \
+                     Moving the subwoofer or adjusting its phase — rather than moving this speaker — \
+                     changes this dip; a room-mode null moves with the seat instead.",
+                    d.level_db, d.freq_hz
+                )
+            } else {
+                format!(
+                    "Dip of {:.0} dB at {:.0} Hz. Typical of a boundary about {:.2} m from the speaker \
+                     (wall behind or beside it, or the floor), or of a room-mode null at the seat. \
+                     Moving the speaker 15–30 cm toward or away from that boundary moves a boundary dip; \
+                     a mode null moves with the seat instead.",
+                    d.level_db,
+                    d.freq_hz,
+                    c / (4.0 * d.freq_hz)
+                )
+            },
         ));
     }
     if let Some(p) = peak {
+        let from_shared_sub = !is_sub && shared_sub_fc.is_some_and(|fc| p.freq_hz <= fc * 1.25);
         notes.push(Hint::new(
             HintKind::Peak,
-            format!(
-                "Peak of +{:.0} dB at {:.0} Hz: a room mode. Moving the speaker or the seat changes \
-                 how strongly it is excited.",
-                p.level_db, p.freq_hz
-            ),
+            if from_shared_sub {
+                format!(
+                    "Peak of +{:.0} dB at {:.0} Hz: a room mode driven mainly by the shared subwoofer. \
+                     Moving the subwoofer or the seat changes how strongly it is excited.",
+                    p.level_db, p.freq_hz
+                )
+            } else {
+                format!(
+                    "Peak of +{:.0} dB at {:.0} Hz: a room mode. Moving the speaker or the seat changes \
+                     how strongly it is excited.",
+                    p.level_db, p.freq_hz
+                )
+            },
         ));
     }
     if let Some(e) = early.filter(|e| e.strongest_db >= -10.0) {
@@ -427,9 +462,15 @@ fn speaker_report(
     if is_sub {
         notes.push(Hint::new(
             HintKind::Info,
-            "Subwoofer: its arrival time is approximate (low frequencies only); its delay is set from \
-             the summed response with the mains instead."
-                .to_string(),
+            if opts.stereo_sub == StereoSubKind::Separated {
+                "Subwoofer (extracted from two-pass stereo 2.1): its phase, polarity and level are \
+                 optimised against the mains in the System section."
+                    .to_string()
+            } else {
+                "Subwoofer: its arrival time is approximate (low frequencies only); its delay is set from \
+                 the summed response with the mains instead."
+                    .to_string()
+            },
         ));
     }
 
@@ -458,16 +499,29 @@ fn speaker_report(
     }
 }
 
+fn detect_shared_sub_for_report(m: &Measurement, opts: &ReportOptions) -> Option<SharedSubDetection> {
+    let has_sub = m.speakers.iter().any(|c| opts.role(c.channel).is_sub());
+    if has_sub {
+        return None;
+    }
+    let l = m.speakers.iter().find(|c| opts.role(c.channel) == Role::Left)?.channel;
+    let r = m.speakers.iter().find(|c| opts.role(c.channel) == Role::Right)?.channel;
+    detect_shared_sub(m, l, r)
+}
+
 /// Build the report for one measurement.
 pub fn build_report(m: &Measurement, cal: Option<&Calibration>, opts: &ReportOptions) -> MeasurementReport {
     let grid = log_grid(opts.f_min, opts.f_max, opts.grid_points);
+    let shared_sub = detect_shared_sub_for_report(m, opts);
+    let shared_sub_fc = (opts.stereo_sub == StereoSubKind::Combined)
+        .then(|| shared_sub.and_then(|d| d.estimated_crossover_hz).unwrap_or(90.0));
     let mut speakers: Vec<SpeakerReport> =
-        m.speakers.iter().map(|cap| speaker_report(m, cap, cal, opts, &grid)).collect();
+        m.speakers.iter().map(|cap| speaker_report(m, cap, cal, opts, &grid, shared_sub_fc)).collect();
     let ref_level = speakers.iter().find(|s| s.is_reference).map_or(0.0, |s| s.level_abs_db);
     for s in &mut speakers {
         s.level_db = s.level_abs_db - ref_level;
     }
-    finish_report(m, cal, opts, grid, speakers)
+    finish_report(m, cal, opts, grid, speakers, shared_sub)
 }
 
 /// The same report with the reference speaker taken from the run's *last* sweep: used to see
@@ -480,13 +534,15 @@ pub fn build_report_reference_last(
 ) -> Option<(Measurement, MeasurementReport)> {
     let alt = m.with_reference_last()?;
     let cap = alt.capture(alt.reference_channel)?;
-    let mut sr = speaker_report(&alt, cap, cal, opts, &base.grid);
+    let shared_sub_fc = (opts.stereo_sub == StereoSubKind::Combined)
+        .then(|| base.shared_sub.and_then(|d| d.estimated_crossover_hz).unwrap_or(90.0));
+    let mut sr = speaker_report(&alt, cap, cal, opts, &base.grid, shared_sub_fc);
     sr.level_db = 0.0;
     let mut speakers = base.speakers.clone();
     if let Some(s) = speakers.iter_mut().find(|s| s.channel == alt.reference_channel) {
         *s = sr;
     }
-    let report = finish_report(&alt, cal, opts, base.grid.clone(), speakers);
+    let report = finish_report(&alt, cal, opts, base.grid.clone(), speakers, base.shared_sub);
     Some((alt, report))
 }
 
@@ -496,6 +552,7 @@ fn finish_report(
     opts: &ReportOptions,
     grid: Vec<f64>,
     speakers: Vec<SpeakerReport>,
+    shared_sub: Option<SharedSubDetection>,
 ) -> MeasurementReport {
     let c = opts.speed_of_sound;
     // Mirror pairs.
@@ -555,6 +612,18 @@ fn finish_report(
             }
         }
     }
+    if opts.stereo_sub == StereoSubKind::None {
+        if let Some(det) = shared_sub.filter(|d| d.detected) {
+            let fc = det.estimated_crossover_hz.unwrap_or(80.0);
+            chain_notes.push(format!(
+                "Left and Right have nearly identical deep bass below ~{fc:.0} Hz (common-mode match, \
+                 r = {:.2}): a subwoofer is likely being fed automatically from your stereo output. \
+                 Choose \u{201c}Shared sub (2.1)\u{201d} under Setup → Speakers so SweepSpot accounts for it \
+                 (or use \u{201c}Separate (2 passes)\u{201d} to isolate and align the subwoofer).",
+                det.deep_corr
+            ));
+        }
+    }
     // Distortion at the measurement level.
     let bass_thd =
         m.thd.iter().filter(|p| p.freq_hz <= 100.0 && !p.noise_limited).fold(None::<(f64, f64)>, |acc, p| {
@@ -597,6 +666,7 @@ fn finish_report(
         pairs,
         channel_settings,
         chain_notes,
+        shared_sub,
         clock_drift_ppm: m.clock_drift_ppm,
         latency_ms: m.latency_s * 1000.0,
         repeatability_db: m.repeatability_db,

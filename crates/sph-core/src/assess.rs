@@ -75,6 +75,12 @@ pub struct AssessOptions {
     /// Virtual crossover between mains and subwoofers (LR4), Hz. `None` = the measurement path
     /// already contains the crossover (an AV receiver, a sub's own low-pass, a DSP).
     pub crossover_hz: Option<f64>,
+    /// Crossover frequency used for subwoofer alignment when `crossover_hz` is `None` (e.g.
+    /// estimated hardware crossover in two-pass stereo 2.1). Defaults to 80 Hz when `None`.
+    pub align_crossover_hz: Option<f64>,
+    /// True when measuring a stereo 2.1 system in single-pass combined mode (L and R both feed
+    /// a shared mono subwoofer without a separate sub channel).
+    pub shared_sub: bool,
     /// Optimise subwoofer delay / polarity / level before scoring.
     pub align_subs: bool,
     /// Stereo angle of the front pair, degrees, if the geometry is known.
@@ -89,6 +95,8 @@ impl Default for AssessOptions {
             target: TargetCurve::default(),
             eq_plan: EqPlan::None,
             crossover_hz: Some(80.0),
+            align_crossover_hz: None,
+            shared_sub: false,
             align_subs: true,
             stereo_angle_deg: None,
             display_smoothing: 12.0,
@@ -363,16 +371,29 @@ pub fn assess(takes: &[TakeInput], opts: &AssessOptions) -> Assessment {
     Assessment { score, components, system, points, takes: takes.len() }
 }
 
+/// Variance-inflation factor (as a standard-deviation multiplier `√K_eff`) when extrapolating
+/// single-channel reference re-sweep noise to a full-system assessment score.
+///
+/// Replacing only the reference speaker's sweep exercises 1 of `K` independent channels (and none
+/// of the subwoofer channels below crossover), so the unscaled difference underestimates full-take
+/// score variance by ~`K + S` (where `S` is the number of subwoofers).
+pub fn within_run_scale(report: &MeasurementReport) -> f64 {
+    let n_total = report.speakers.len().max(1);
+    let n_subs = report.speakers.iter().filter(|s| s.is_sub).count();
+    ((n_total + n_subs) as f64).sqrt()
+}
+
 /// Score noise from the reference speaker's two sweeps in each run: the same assessment with
-/// every take's reference replaced by its last sweep. Returns the standard deviation of the
-/// score of one assessment (difference / √2).
+/// every take's reference replaced by its last sweep. Returns the estimated standard deviation of
+/// the full-take assessment score, scaled by [`within_run_scale`] to account for unvaried channels.
 pub fn within_run_sigma(takes: &[TakeInput], alternates: &[TakeInput], opts: &AssessOptions) -> Option<f64> {
     if takes.is_empty() || takes.len() != alternates.len() {
         return None;
     }
     let a = assess(takes, opts).score;
     let b = assess(alternates, opts).score;
-    Some((a - b).abs() / std::f64::consts::SQRT_2)
+    let scale = within_run_scale(takes[0].report);
+    Some((a - b).abs() / std::f64::consts::SQRT_2 * scale)
 }
 
 fn system_view(takes: &[TakeInput], mains: &[usize], subs: &[usize], opts: &AssessOptions) -> Option<SystemView> {
@@ -399,9 +420,10 @@ fn system_view(takes: &[TakeInput], mains: &[usize], subs: &[usize], opts: &Asse
         })
         .collect();
     let is_sub: Vec<bool> = members.iter().map(|ch| subs.contains(ch)).collect();
+    let align_fc = fc.or(opts.align_crossover_hz).unwrap_or(80.0);
     let alignment = if opts.align_subs && !subs.is_empty() && !mains.is_empty() {
         let pts: Vec<&Prepared> = prepared.iter().map(|(_, _, p)| p).collect();
-        align_subs(&pts, &base, &is_sub, fc.unwrap_or(80.0), &opts.target)
+        align_subs(&pts, &base, &is_sub, align_fc, &opts.target)
     } else {
         None
     };
@@ -551,7 +573,14 @@ fn system_view(takes: &[TakeInput], mains: &[usize], subs: &[usize], opts: &Asse
                 ));
             }
         }
-        if mains.len() == 2 && subs.is_empty() {
+        if mains.len() == 2 && subs.is_empty() && opts.shared_sub {
+            notes.push(
+                "Stereo-fed subwoofer (combined): this coherent sum is what you hear on mono bass. \
+                 Move the subwoofer or adjust its phase/gain knobs and compare positions, or switch \
+                 Setup → Shared sub (2.1) to \u{201c}Separate (2 passes)\u{201d} to isolate and align it."
+                    .to_string(),
+            );
+        } else if mains.len() == 2 && subs.is_empty() {
             // The odd width modes: symmetric L/R cancel them, so compare with the speakers alone.
             let lr_alone: Vec<f64> =
                 mains.iter().filter_map(|ch| takes[0].report.speaker(*ch).map(|s| s.bass_rough_db)).collect();
@@ -588,11 +617,14 @@ fn system_view(takes: &[TakeInput], mains: &[usize], subs: &[usize], opts: &Asse
         }
     }
 
-    let label = members
+    let mut label = members
         .iter()
         .map(|ch| takes[0].report.speaker(*ch).map_or_else(|| format!("Ch {}", ch + 1), |s| s.role.name().to_string()))
         .collect::<Vec<_>>()
         .join(" + ");
+    if opts.shared_sub && subs.is_empty() && !mains.is_empty() {
+        label.push_str(" + Subwoofer (shared)");
+    }
     Some(SystemView {
         label,
         channels: members,

@@ -62,8 +62,11 @@ pub fn from_repeats(scores: &[f64]) -> Option<NoiseSample> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Candidate {
     pub score: f64,
-    /// Takes per mic point (≥ 1; repeats average the noise down).
+    /// Takes per mic point (≥ 1; used to decide whether to suggest a repeat).
     pub repeats: f64,
+    /// Number of distinct mic points averaged into `score` (≥ 1; random take noise averages down
+    /// across all `repeats * points` independent takes).
+    pub points: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,7 +105,13 @@ pub fn rank(cands: &[Candidate], sigma_take: f64, seed: u64) -> Option<Ranked> {
     if cands.is_empty() {
         return None;
     }
-    let sigma: Vec<f64> = cands.iter().map(|c| sigma_take / c.repeats.max(1.0).sqrt()).collect();
+    let sigma: Vec<f64> = cands
+        .iter()
+        .map(|c| {
+            let eff_takes = c.repeats.max(1.0) * c.points.max(1) as f64;
+            sigma_take / eff_takes.sqrt()
+        })
+        .collect();
     let leader = (0..cands.len()).max_by(|&a, &b| cands[a].score.total_cmp(&cands[b].score).then(b.cmp(&a)))?;
     if cands.len() == 1 {
         return Some(Ranked {
@@ -189,7 +198,7 @@ mod tests {
 
     #[test]
     fn close_scores_are_a_tie_and_clear_leads_are_not() {
-        let one = |s| Candidate { score: s, repeats: 1.0 };
+        let one = |s| Candidate { score: s, repeats: 1.0, points: 1 };
         let r = rank(&[one(71.0), one(70.0), one(60.0)], 1.5, 1).unwrap();
         assert_eq!(r.leader, 0);
         assert_eq!(r.verdict, vec![Verdict::Tied, Verdict::Tied, Verdict::Behind]);
@@ -200,10 +209,16 @@ mod tests {
         assert_eq!(r.verdict[0], Verdict::ClearBest);
         assert!(r.p_best[0] > 0.99);
         // Repeats shrink the error bars: 2.5 points with 4 repeats each is clear.
-        let four = |s| Candidate { score: s, repeats: 4.0 };
+        let four = |s| Candidate { score: s, repeats: 4.0, points: 1 };
         let r = rank(&[four(72.5), four(70.0)], 1.5, 1).unwrap();
         assert_eq!(r.verdict[0], Verdict::ClearBest);
         assert_eq!(rank(&[one(50.0)], 1.5, 1).unwrap().verdict, vec![Verdict::Only]);
+        // Multi-point averages also average down random single-take noise by 1/√points while
+        // still suggesting a repeat when each point has only 1 take and candidates are tied.
+        let five_pts = |s| Candidate { score: s, repeats: 1.0, points: 5 };
+        let r_mp = rank(&[five_pts(72.0), five_pts(70.0)], 1.5, 1).unwrap();
+        assert!((r_mp.sigma[0] - 1.5 / 5.0_f64.sqrt()).abs() < 1e-12);
+        assert_eq!(r_mp.verdict[0], Verdict::ClearBest);
     }
 
     #[test]

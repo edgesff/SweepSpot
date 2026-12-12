@@ -8,7 +8,7 @@
 
 Plan your room, measure with a USB microphone, and let the numbers say which placement really sounds best.
 
-[![Latest release](https://img.shields.io/badge/release-v0.1.2-2563eb?style=flat-square)](https://github.com/edgesff/SweepSpot/releases/latest)
+[![Latest release](https://img.shields.io/badge/release-v0.1.4-2563eb?style=flat-square)](https://github.com/edgesff/SweepSpot/releases/latest)
 [![CI](https://github.com/edgesff/SweepSpot/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/edgesff/SweepSpot/actions/workflows/ci.yml)
 ![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-4b5563?style=flat-square)
 ![Rust 1.96+](https://img.shields.io/badge/rust-1.96%2B-b7410e?style=flat-square&logo=rust)
@@ -418,7 +418,7 @@ docs/
 
 - EQ export (CamillaDSP, miniDSP, REW) for the residual after placement.
 - WAV export of impulse responses.
-- Non-rectangular rooms and furniture in the bass room model.
+- Furniture effects in the bass room model.
 
 ## Credits
 

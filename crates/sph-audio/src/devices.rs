@@ -5,6 +5,8 @@ use cpal::traits::{DeviceTrait, HostTrait};
 
 /// Id of the simulated demo device (the demo microphone, and the stereo demo speakers).
 pub const DEMO_ID: &str = "demo:simulated";
+/// Id of the simulated stereo 2.1 demo speakers (2-channel output with shared hardware-crossed sub).
+pub const DEMO_STEREO_SUB_ID: &str = "demo:simulated-2.1-shared";
 /// Id of the 5.1 demo speakers (front L/R, centre, subwoofer, two surrounds).
 pub const DEMO_SURROUND_ID: &str = "demo:simulated-5.1";
 pub(crate) const DEMO_RATE: u32 = 48_000;
@@ -109,6 +111,13 @@ pub fn list_devices(input: bool) -> Vec<DeviceInfo> {
         is_default: false,
     });
     if !input {
+        out.push(DeviceInfo {
+            id: DEMO_STEREO_SUB_ID.to_string(),
+            name: "Demo speakers (simulated 2.1, shared stereo sub)".to_string(),
+            channels: DEMO_CHANNELS,
+            sample_rate: DEMO_RATE,
+            is_default: false,
+        });
         out.push(DeviceInfo {
             id: DEMO_SURROUND_ID.to_string(),
             name: "Demo speakers (simulated 5.1 with subwoofer)".to_string(),

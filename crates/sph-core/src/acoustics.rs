@@ -35,7 +35,7 @@
 
 use crate::planner::{Layout, Liveliness, ObjectKind, Panel, PlannedSpeaker, RoomObject, Tip, TipKind, Wall};
 use crate::rng::Rng;
-use crate::room::{Point3, RoomDims};
+use crate::room::{Ceiling, Point3, RoomDims, RoomPlane, SlopeWall, WallSegment};
 use crate::sim::directivity;
 use crate::units::len;
 use std::f64::consts::PI;
@@ -56,7 +56,7 @@ const B2K: usize = 4;
 /// Band index of 4 kHz.
 const B4K: usize = 5;
 
-const C: f64 = 343.0;
+const C: f64 = crate::SPEED_OF_SOUND;
 /// Width of an energy–time histogram bin, s.
 pub const BIN_S: f64 = 0.001;
 /// Length of [`Acoustics::echogram`], ms after the direct sound.
@@ -68,7 +68,7 @@ pub const PANEL_Z_M: (f64, f64) = (0.5, 1.7);
 /// Thickness of a desk / table top, m.
 const DESK_TOP_M: f64 = 0.04;
 /// Energy attenuation of air at 20 °C, 50 % RH, 1/m (ISO 9613-1).
-const AIR_M: Bands = [0.0001, 0.00025, 0.0006, 0.0011, 0.0022, 0.0065];
+pub(crate) const AIR_M: Bands = [0.0001, 0.00025, 0.0006, 0.0011, 0.0022, 0.0065];
 /// Ray tracing stops following a ray 60 dB below its start.
 const RAY_FLOOR: f64 = 1e-6;
 /// The largest diffraction loss of the direct sound counted, dB.
@@ -127,6 +127,32 @@ pub const fn furnishings_per_m3(l: Liveliness) -> Bands {
     }
 }
 
+/// Smoothly interpolated equivalent absorption per m³ for a continuous low-frequency `rt60_s`,
+/// matching [`furnishings_per_m3`] exactly at the three [`Liveliness`] anchors.
+fn furnishings_per_m3_for_rt60(rt60_s: f64) -> Bands {
+    let t = if rt60_s.is_finite() { rt60_s.clamp(0.15, 1.5) } else { Liveliness::Furnished.rt60_s() };
+    let t_tr = Liveliness::Treated.rt60_s();
+    let t_fu = Liveliness::Furnished.rt60_s();
+    let t_ba = Liveliness::Bare.rt60_s();
+    let treated = furnishings_per_m3(Liveliness::Treated);
+    let furnished = furnishings_per_m3(Liveliness::Furnished);
+    let bare = furnishings_per_m3(Liveliness::Bare);
+    if t <= t_tr {
+        // Slightly more absorption than Treated when RT60 < 0.25 s (capped smoothly).
+        let scale = (t_tr / t).clamp(1.0, 1.5);
+        treated.map(|v| v * scale)
+    } else if t <= t_fu {
+        let u = (t / t_tr).ln() / (t_fu / t_tr).ln();
+        std::array::from_fn(|b| treated[b] + u * (furnished[b] - treated[b]))
+    } else if t <= t_ba {
+        let u = (t / t_fu).ln() / (t_ba / t_fu).ln();
+        std::array::from_fn(|b| furnished[b] + u * (bare[b] - furnished[b]))
+    } else {
+        let scale = (t_ba / t).clamp(0.4, 1.0);
+        bare.map(|v| v * scale)
+    }
+}
+
 /// What one piece of furniture or a rug adds to the room's sound absorption, m² per band
 /// (equivalent open-window area, net of the floor it covers); `None` for a door.
 pub fn object_absorption(o: &RoomObject) -> Option<Bands> {
@@ -148,6 +174,10 @@ fn p3(p: Point3) -> V3 {
 
 fn sub(a: V3, b: V3) -> V3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn cross(a: V3, b: V3) -> V3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
 fn dot(a: V3, b: V3) -> f64 {
@@ -261,14 +291,104 @@ fn clip_2d(a: V3, b: V3, lo: V3, hi: V3) -> Option<(f64, f64)> {
     (u0 <= u1).then_some((u0, u1))
 }
 
+/// 3D bounding box `(lo, hi)` of a furniture object that blocks sound (`None` for rugs and doors).
+pub(crate) fn obstacle_box(room: RoomDims, o: &RoomObject) -> Option<([f64; 3], [f64; 3])> {
+    if matches!(o.kind, ObjectKind::Rug | ObjectKind::Door) {
+        return None;
+    }
+    let o = o.clamped(room);
+    let max_h = room.min_ceiling_over_rect(o.x, o.y, o.x + o.w, o.y + o.d);
+    let h = o.height().min((max_h - 0.05).max(0.05));
+    let lo_z = match o.kind {
+        ObjectKind::Desk => (h - DESK_TOP_M).max(0.0),
+        _ => 0.0,
+    };
+    Some(([o.x, o.y, lo_z], [o.x + o.w, o.y + o.d, h]))
+}
+
+/// If the 3D segment `s → r` passes through the axis-aligned box `[lo, hi]`, return the shortest
+/// detour over, under (a desk) or around the box compared to the direct distance `|r − s|`, m.
+pub(crate) fn box_detour_m(s: [f64; 3], r: [f64; 3], lo: [f64; 3], hi: [f64; 3]) -> Option<f64> {
+    let d = sub(r, s);
+    let (t0, _, t1) = ray_box(s, d, lo, hi)?;
+    if t1.min(1.0) - t0.max(0.0) <= 1e-6 {
+        return None;
+    }
+    let direct = dist(s, r);
+    let (u0, u1) = clip_2d(s, r, lo, hi).unwrap_or((0.0, 1.0));
+    let (a, b) = (lerp3(s, r, u0), lerp3(s, r, u1));
+    let over = |z: f64| {
+        let (a, b) = ([a[0], a[1], z], [b[0], b[1], z]);
+        dist(s, a) + dist(a, b) + dist(b, r)
+    };
+    let mut best = over(hi[2]);
+    if lo[2] > 0.05 {
+        best = best.min(over(lo[2]));
+    }
+    // Around a vertical edge on either side of the line (top view).
+    let (dx, dy) = (r[0] - s[0], r[1] - s[1]);
+    let len2 = (dx * dx + dy * dy).max(1e-12);
+    let corners = [[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]];
+    for side in [1.0, -1.0] {
+        let far = corners
+            .iter()
+            .map(|c| (side * (dx * (c[1] - s[1]) - dy * (c[0] - s[0])), c))
+            .max_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, c)) = far.filter(|f| f.0 > 0.0) {
+            let u = (((c[0] - s[0]) * dx + (c[1] - s[1]) * dy) / len2).clamp(0.0, 1.0);
+            let p = [c[0], c[1], s[2] + u * (r[2] - s[2])];
+            best = best.min(dist(s, p) + dist(p, r));
+        }
+    }
+    Some((best - direct).max(0.0))
+}
+
+/// If the 2D segment `s → r` crosses outside a non-convex room cutout (L-shape or U-shape),
+/// return the shortest unobstructed corner-diffraction detour compared to `|r − s|`, m.
+pub(crate) fn wall_detour_m(dims: RoomDims, s: [f64; 3], r: [f64; 3]) -> Option<f64> {
+    if !dims.segment_blocked_2d(s[0], s[1], r[0], r[1]) {
+        return None;
+    }
+    let direct = dist(s, r);
+    let corners = dims.inner_corners();
+    let mut best_path = f64::INFINITY;
+    let dz = r[2] - s[2];
+    // Single-corner detour (L-shape or adjacent wing of U-shape): both legs must stay inside the room.
+    for &[cx, cy] in &corners {
+        if dims.segment_blocked_2d(s[0], s[1], cx, cy) || dims.segment_blocked_2d(cx, cy, r[0], r[1]) {
+            continue;
+        }
+        let d1_xy = (cx - s[0]).hypot(cy - s[1]);
+        let d2_xy = (r[0] - cx).hypot(r[1] - cy);
+        let path_3d = (d1_xy + d2_xy).hypot(dz);
+        if path_3d < best_path {
+            best_path = path_3d;
+        }
+    }
+    // Two-corner detour (across a U-notch between opposite wings).
+    if corners.len() == 2 {
+        let [c0, c1] = [corners[0], corners[1]];
+        let d01_xy = (c1[0] - c0[0]).hypot(c1[1] - c0[1]);
+        for (a, b) in [(c0, c1), (c1, c0)] {
+            if !dims.segment_blocked_2d(s[0], s[1], a[0], a[1]) && !dims.segment_blocked_2d(b[0], b[1], r[0], r[1]) {
+                let xy = (a[0] - s[0]).hypot(a[1] - s[1]) + d01_xy + (r[0] - b[0]).hypot(r[1] - b[1]);
+                best_path = best_path.min(xy.hypot(dz));
+            }
+        }
+    }
+    Some(if best_path.is_finite() { (best_path - direct).max(0.05) } else { 1.0 })
+}
+
 /// Diffraction loss of a path whose detour over/around an obstacle is `delta` m longer than the
-/// straight line, at `f` Hz (Maekawa: 10·log10(3 + 20 N), N = 2δ/λ), dB.
+/// straight line, at `f` Hz (Maekawa: `10·log10(3 + 20 N)`, `N = 2δ/λ`, with a smooth onset over
+/// `N ∈ (0, 0.02)` so grazing rays do not jump discontinuously by 4.8 dB), dB.
 pub fn barrier_loss_db(delta: f64, f: f64) -> f64 {
     if delta <= 0.0 {
         return 0.0;
     }
     let n = 2.0 * delta * f / C;
-    (10.0 * (3.0 + 20.0 * n).log10()).min(MAX_SHADOW_DB)
+    let base = 1.0 + 2.0 * (n / 0.02).min(1.0);
+    (10.0 * (base + 20.0 * n).log10()).min(MAX_SHADOW_DB)
 }
 
 /// Directivity power gain per band at `theta` off axis.
@@ -306,7 +426,9 @@ fn dir_mean() -> Bands {
 /// The room and what is in it, as seen by sound.
 #[derive(Clone, Debug)]
 pub struct Scene {
-    room: V3,
+    dims: RoomDims,
+    walls: Vec<WallSegment>,
+    ceiling_planes: Vec<RoomPlane>,
     obstacles: Vec<Obstacle>,
     /// Rugs: (x0, y0, x1, y1).
     rugs: Vec<[f64; 4]>,
@@ -320,8 +442,54 @@ pub struct Scene {
 
 /// Valid room dimensions (non-finite or absurd values replaced).
 fn safe_room(r: RoomDims) -> RoomDims {
-    let c = |v: f64, d: f64, hi: f64| if v.is_finite() { v.clamp(1.5, hi) } else { d };
-    RoomDims { width: c(r.width, 4.5, 40.0), length: c(r.length, 6.0, 40.0), height: c(r.height, 2.6, 10.0) }
+    let c = |v: f64, d: f64, lo: f64, hi: f64| if v.is_finite() { v.clamp(lo, hi) } else { d };
+    let w = c(r.width, 4.5, 1.5, 40.0);
+    let l = c(r.length, 6.0, 1.5, 40.0);
+    let base = match r.ceiling {
+        Ceiling::Flat => RoomDims::new(w, l, c(r.height, 2.6, 1.5, 40.0)),
+        Ceiling::Slanted { high_wall, high_height } => {
+            let mut out =
+                RoomDims::slanted(w, l, c(r.height, 2.0, 0.5, 40.0), c(high_height, 3.0, 0.5, 40.0), high_wall)
+                    .normalized();
+            if let Ceiling::Slanted { high_height: ref mut hh, .. } = out.ceiling {
+                *hh = (*hh).max(1.5).max(out.height);
+            }
+            out
+        }
+        Ceiling::Gable { ridge, peak_height } => {
+            let mut out =
+                RoomDims::gable(w, l, c(r.height, 2.0, 0.5, 40.0), c(peak_height, 3.2, 0.5, 40.0), ridge).normalized();
+            if let Ceiling::Gable { peak_height: ref mut ph, .. } = out.ceiling {
+                *ph = (*ph).max(1.5).max(out.height);
+            }
+            out
+        }
+        Ceiling::DoubleGable { flat_height, slope_run } => {
+            let max_run = 0.5 * w.min(l);
+            let mut out = RoomDims::double_gable(
+                w,
+                l,
+                c(r.height, 1.5, 0.5, 40.0),
+                c(flat_height, 2.8, 0.5, 40.0),
+                c(slope_run, 0.25 * w.min(l), 0.1, max_run),
+            )
+            .normalized();
+            if let Ceiling::DoubleGable { flat_height: ref mut fh, .. } = out.ceiling {
+                *fh = (*fh).max(1.5).max(out.height);
+            }
+            out
+        }
+    };
+    base.with_footprint(r.footprint).normalized()
+}
+
+fn wall_from_side(side: SlopeWall) -> Wall {
+    match side {
+        SlopeWall::Left => Wall::Left,
+        SlopeWall::Right => Wall::Right,
+        SlopeWall::Front => Wall::Front,
+        SlopeWall::Back => Wall::Back,
+    }
 }
 
 impl Scene {
@@ -332,7 +500,8 @@ impl Scene {
         for (k, o) in layout.objects.iter().enumerate() {
             let o = o.clamped(room);
             let Some(mat) = object_material(o.kind) else { continue };
-            let h = o.height().min(room.height - 0.05);
+            let max_h = room.min_ceiling_over_rect(o.x, o.y, o.x + o.w, o.y + o.d);
+            let h = o.height().min((max_h - 0.05).max(0.05));
             let (lo_z, hi_z) = match o.kind {
                 ObjectKind::Rug => {
                     rugs.push([o.x, o.y, o.x + o.w, o.y + o.d]);
@@ -343,24 +512,19 @@ impl Scene {
             };
             obstacles.push(Obstacle { lo: [o.x, o.y, lo_z], hi: [o.x + o.w, o.y + o.d, hi_z], mat, object: k });
         }
-        let per_m3 = furnishings_per_m3(Liveliness::nearest(layout.rt60_s));
+        let per_m3 = furnishings_per_m3_for_rt60(layout.rt60_s);
         let furnishings = per_m3.map(|k| k * room.volume());
         let mut atten = [0.0; NB];
         for b in 0..NB {
             atten[b] = AIR_M[b] + per_m3[b] / 4.0;
         }
-        Self {
-            room: [room.width, room.length, room.height],
-            obstacles,
-            rugs,
-            panels: layout.panels.clone(),
-            furnishings,
-            atten,
-        }
+        let walls = room.wall_segments();
+        let ceiling_planes = room.ceiling_planes();
+        Self { dims: room, walls, ceiling_planes, obstacles, rugs, panels: layout.panels.clone(), furnishings, atten }
     }
 
     pub fn volume(&self) -> f64 {
-        self.room[0] * self.room[1] * self.room[2]
+        self.dims.volume()
     }
 
     /// Lower any piece of furniture `p` would be inside (a speaker standing on it).
@@ -376,64 +540,99 @@ impl Scene {
         self.rugs.iter().any(|r| x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3])
     }
 
-    fn panel_at(&self, wall: Wall, p: V3) -> bool {
-        let (z0, z1) = (PANEL_Z_M.0, PANEL_Z_M.1.min(self.room[2]));
-        p[2] >= z0 && p[2] <= z1 && self.panels.iter().any(|pn| pn.covers(wall, p[0], p[1]))
+    fn panel_at_seg(&self, seg: WallSegment, p: V3) -> bool {
+        let h_here = self.dims.ceiling_height_at(p[0], p[1]);
+        let (z0, z1) = (PANEL_Z_M.0, PANEL_Z_M.1.min(h_here));
+        let wall = wall_from_side(seg.side);
+        let coord = seg.coord();
+        p[2] >= z0
+            && p[2] <= z1
+            && self.panels.iter().any(|pn| pn.covers_on_coord(wall, Some(coord), self.dims, p[0], p[1]))
     }
 
-    /// Which room surface the plane `axis` at the `high` side is, and its material at `p`.
-    fn room_surface(&self, axis: usize, high: bool, p: V3) -> (Surface, &'static Material) {
-        match (axis, high) {
-            (2, false) => (Surface::Floor, if self.on_rug(p[0], p[1]) { &RUG } else { &FLOOR }),
-            (2, true) => (Surface::Ceiling, &CEILING),
-            _ => {
-                let wall = match (axis, high) {
-                    (0, false) => Wall::Left,
-                    (0, true) => Wall::Right,
-                    (1, false) => Wall::Front,
-                    _ => Wall::Back,
-                };
-                (Surface::Wall(wall), if self.panel_at(wall, p) { &PANELS } else { &WALLS })
-            }
-        }
-    }
+    /// Nearest surface along the ray `o + t·d` (`d` a unit vector): `(t, inward_unit_normal, material)`.
+    /// Works accurately for both convex and non-convex (L/U-shaped) rooms and multi-facet ceilings.
+    fn hit(&self, o: V3, d: V3) -> (f64, V3, &'static Material) {
+        let mut t_best = f64::INFINITY;
+        let mut hit_nrm = [0.0, 0.0, 1.0];
+        let mut hit_mat: &'static Material = &WALLS;
 
-    /// Nearest surface along the ray `o + t·d` (`d` a unit vector): (t, axis of the normal, the
-    /// normal points to +axis, material).
-    fn hit(&self, o: V3, d: V3) -> (f64, usize, bool, &'static Material) {
-        let (mut t_best, mut axis) = (f64::INFINITY, 0);
-        for i in 0..3 {
-            let t = if d[i] > 1e-12 {
-                (self.room[i] - o[i]) / d[i]
-            } else if d[i] < -1e-12 {
-                -o[i] / d[i]
-            } else {
-                continue;
-            };
-            if t < t_best {
-                t_best = t;
-                axis = i;
+        // 1. Floor (z = 0).
+        if d[2] < -1e-12 {
+            let t = -o[2] / d[2];
+            if t >= -1e-9 && t < t_best {
+                let tc = t.max(0.0);
+                let px = o[0] + tc * d[0];
+                let py = o[1] + tc * d[1];
+                if self.dims.contains_xy(px, py) {
+                    t_best = tc;
+                    hit_nrm = [0.0, 0.0, 1.0];
+                    hit_mat = if self.on_rug(px, py) { &RUG } else { &FLOOR };
+                }
             }
         }
-        let mut obj: Option<(usize, &'static Material)> = None;
+
+        // 2. Ceiling plane(s) (1 for flat/slanted, 2 for gable, up to 5 for double gable).
+        for &pl in &self.ceiling_planes {
+            let denom = dot(pl.normal, d);
+            if denom < -1e-12 {
+                let t = -pl.signed_dist(o) / denom;
+                if t >= -1e-9 && t < t_best {
+                    let tc = t.max(0.0);
+                    let p = [o[0] + tc * d[0], o[1] + tc * d[1], o[2] + tc * d[2]];
+                    if self.dims.contains_xy(p[0], p[1])
+                        && self.ceiling_planes.iter().all(|other| other.signed_dist(p) >= -1e-5)
+                    {
+                        t_best = tc;
+                        hit_nrm = pl.normal;
+                        hit_mat = &CEILING;
+                    }
+                }
+            }
+        }
+
+        // 3. Bounded vertical wall segments (4 for Rect, 6 for L, 8 for U).
+        for &seg in &self.walls {
+            let denom = seg.normal[0] * d[0] + seg.normal[1] * d[1];
+            if denom < -1e-12 {
+                let t = -seg.signed_dist(o[0], o[1]) / denom;
+                if t >= -1e-9 && t < t_best {
+                    let tc = t.max(0.0);
+                    let p = [o[0] + tc * d[0], o[1] + tc * d[1], o[2] + tc * d[2]];
+                    let (lo, hi) = seg.span();
+                    let along = if seg.is_constant_x() { p[1] } else { p[0] };
+                    if along >= lo - 1e-5
+                        && along <= hi + 1e-5
+                        && p[2] >= -1e-5
+                        && p[2] <= self.dims.ceiling_height_at(p[0], p[1]) + 1e-5
+                    {
+                        t_best = tc;
+                        hit_nrm = [seg.normal[0], seg.normal[1], 0.0];
+                        hit_mat = if self.panel_at_seg(seg, p) { &PANELS } else { &WALLS };
+                    }
+                }
+            }
+        }
+
+        // 4. Furniture obstacles.
         for ob in &self.obstacles {
             if let Some((t0, ax, _)) = ray_box(o, d, ob.lo, ob.hi) {
                 if t0 > 1e-9 && t0 < t_best {
                     t_best = t0;
-                    obj = Some((ax, ob.mat));
+                    let mut n = [0.0; 3];
+                    n[ax] = if d[ax] < 0.0 { 1.0 } else { -1.0 };
+                    hit_nrm = n;
+                    hit_mat = ob.mat;
                 }
             }
         }
-        match obj {
-            // Entering a box: the face's normal points against the ray.
-            Some((ax, mat)) => (t_best, ax, d[ax] < 0.0, mat),
-            None => {
-                let p = [o[0] + t_best * d[0], o[1] + t_best * d[1], o[2] + t_best * d[2]];
-                let high = d[axis] > 0.0;
-                // Leaving the room: the wall's normal points into the room.
-                (t_best, axis, !high, self.room_surface(axis, high, p).1)
-            }
-        }
+
+        (t_best, hit_nrm, hit_mat)
+    }
+
+    /// True if the open segment `a → b` passes outside a non-convex room cutout (blocked by an inner wall).
+    fn wall_blocked(&self, a: V3, b: V3) -> bool {
+        self.dims.segment_blocked_2d(a[0], a[1], b[0], b[1])
     }
 
     /// The first object (index into `Layout::objects`) the segment `a → b` passes through.
@@ -449,60 +648,31 @@ impl Scene {
         self.obstacles.iter().find(|o| o.object == object)
     }
 
-    /// How much longer the shortest way over, under (a desk) or around `ob` is than `s → r`, m.
-    fn detour(&self, s: V3, r: V3, ob: &Obstacle) -> f64 {
-        let direct = dist(s, r);
-        let (u0, u1) = clip_2d(s, r, ob.lo, ob.hi).unwrap_or((0.0, 1.0));
-        let (a, b) = (lerp3(s, r, u0), lerp3(s, r, u1));
-        let over = |z: f64| {
-            let (a, b) = ([a[0], a[1], z], [b[0], b[1], z]);
-            dist(s, a) + dist(a, b) + dist(b, r)
-        };
-        let mut best = over(ob.hi[2]);
-        if ob.lo[2] > 0.05 {
-            best = best.min(over(ob.lo[2]));
-        }
-        // Around a vertical edge on either side of the line (top view).
-        let (dx, dy) = (r[0] - s[0], r[1] - s[1]);
-        let len2 = (dx * dx + dy * dy).max(1e-12);
-        let corners = [[ob.lo[0], ob.lo[1]], [ob.hi[0], ob.lo[1]], [ob.hi[0], ob.hi[1]], [ob.lo[0], ob.hi[1]]];
-        for side in [1.0, -1.0] {
-            let far = corners
-                .iter()
-                .map(|c| (side * (dx * (c[1] - s[1]) - dy * (c[0] - s[0])), c))
-                .max_by(|a, b| a.0.total_cmp(&b.0));
-            if let Some((_, c)) = far.filter(|f| f.0 > 0.0) {
-                let u = (((c[0] - s[0]) * dx + (c[1] - s[1]) * dy) / len2).clamp(0.0, 1.0);
-                let p = [c[0], c[1], s[2] + u * (r[2] - s[2])];
-                best = best.min(dist(s, p) + dist(p, r));
-            }
-        }
-        (best - direct).max(0.0)
-    }
-
-    /// The direct sound's loss to objects in the way per band (dB), and those objects.
+    /// The direct sound's loss to objects or inner room corners in the way per band (dB), and those objects.
     fn shadow(&self, s: V3, r: V3) -> (Bands, Vec<usize>) {
-        let d = sub(r, s);
-        let mut loss = [0.0; NB];
+        let mut total_delta = 0.0;
         let mut by = Vec::new();
         for ob in &self.obstacles {
-            let Some((t0, _, t1)) = ray_box(s, d, ob.lo, ob.hi) else { continue };
-            if t1.min(1.0) - t0.max(0.0) <= 1e-6 {
-                continue;
-            }
-            let delta = self.detour(s, r, ob);
-            for b in 0..NB {
-                loss[b] = (loss[b] + barrier_loss_db(delta, BANDS_HZ[b])).min(30.0);
-            }
+            let Some(delta) = box_detour_m(s, r, ob.lo, ob.hi) else { continue };
+            total_delta += delta;
             by.push(ob.object);
         }
+        // Re-entrant wall corner diffraction (L/U-shaped rooms when speaker and seat lack line of sight).
+        if let Some(delta) = wall_detour_m(self.dims, s, r) {
+            total_delta += delta;
+        }
+        let loss = if total_delta > 0.0 {
+            std::array::from_fn(|b| barrier_loss_db(total_delta, BANDS_HZ[b]))
+        } else {
+            [0.0; NB]
+        };
         (loss, by)
     }
 
     /// Absorption by what it comes from: (name, equivalent area per band, m²); and the total
     /// surface area, m².
     pub fn absorption(&self) -> (Vec<(String, Bands)>, f64) {
-        let [w, l, h] = self.room;
+        let floor_total = self.dims.floor_area();
         let mut out: Vec<(String, Bands)> = Vec::new();
         let mut add = |name: &str, area: f64, alpha: &Bands| {
             let a = alpha.map(|v| v * area.max(0.0));
@@ -511,20 +681,48 @@ impl Scene {
                 None => out.push((name.to_string(), a)),
             }
         };
+        let floor_obs: Vec<&Obstacle> = self.obstacles.iter().filter(|o| o.lo[2] < 0.01).collect();
         let footprint: f64 =
-            self.obstacles.iter().filter(|o| o.lo[2] < 0.01).map(|o| (o.hi[0] - o.lo[0]) * (o.hi[1] - o.lo[1])).sum();
-        let rug_area: f64 = self.rugs.iter().map(|r| (r[2] - r[0]) * (r[3] - r[1])).sum::<f64>().min(w * l);
-        let panel_h = (PANEL_Z_M.1.min(h) - PANEL_Z_M.0).max(0.0);
-        let panel_area: f64 = self.panels.iter().map(|p| p.width.max(0.0) * panel_h).sum();
+            floor_obs.iter().map(|o| (o.hi[0] - o.lo[0]) * (o.hi[1] - o.lo[1])).sum::<f64>().min(floor_total);
+        // Subtract any floor-standing furniture footprint sitting on top of a rug so exposed rug
+        // + footprint + bare floor conserve total floor area (matching ray tracing).
+        let rug_area: f64 = self
+            .rugs
+            .iter()
+            .map(|r| {
+                let raw = (r[2] - r[0]).max(0.0) * (r[3] - r[1]).max(0.0);
+                let covered: f64 = floor_obs
+                    .iter()
+                    .map(|o| {
+                        let ox = (r[2].min(o.hi[0]) - r[0].max(o.lo[0])).max(0.0);
+                        let oy = (r[3].min(o.hi[1]) - r[1].max(o.lo[1])).max(0.0);
+                        ox * oy
+                    })
+                    .sum();
+                (raw - covered).max(0.0)
+            })
+            .sum::<f64>()
+            .min((floor_total - footprint).max(0.0));
+        let panel_area: f64 = self
+            .panels
+            .iter()
+            .map(|p| {
+                let ((x0, y0), (x1, y1)) = p.ends(self.dims);
+                let h_here = self.dims.ceiling_height_at(0.5 * (x0 + x1), 0.5 * (y0 + y1));
+                let panel_h = (PANEL_Z_M.1.min(h_here) - PANEL_Z_M.0).max(0.0);
+                p.width.max(0.0) * panel_h
+            })
+            .sum();
         let mut surface = 0.0;
-        let floor = (w * l - footprint - rug_area).max(0.0);
+        let floor = (floor_total - footprint - rug_area).max(0.0);
         add(FLOOR.name, floor, &FLOOR.alpha);
         add(RUG.name, rug_area, &RUG.alpha);
-        let walls = (2.0 * (w + l) * h - panel_area).max(0.0);
+        let walls = (self.dims.wall_area_total() - panel_area).max(0.0);
         add(WALLS.name, walls, &WALLS.alpha);
         add(PANELS.name, panel_area, &PANELS.alpha);
-        add(CEILING.name, w * l, &CEILING.alpha);
-        surface += floor + rug_area + walls + panel_area + w * l;
+        let ceil = self.dims.ceiling_area();
+        add(CEILING.name, ceil, &CEILING.alpha);
+        surface += floor + rug_area + walls + panel_area + ceil;
         for ob in &self.obstacles {
             let a = ob.exposed_area();
             add(ob.mat.name, a, &ob.mat.alpha);
@@ -537,10 +735,11 @@ impl Scene {
         (out, surface)
     }
 
-    /// Eyring reverberation time per band with `extra` m² of equivalent absorption added
-    /// (negative: taken away).
-    fn eyring_with(&self, extra: Bands) -> Bands {
+    /// Eyring reverberation time per band with `extra` m² of equivalent surface absorption and
+    /// `extra_surface` m² of net added surface area (e.g. a new piece of furniture).
+    fn eyring_with(&self, extra: Bands, extra_surface: f64) -> Bands {
         let (parts, s) = self.absorption();
+        let s_eff = (s + extra_surface).max(1e-3);
         let v = self.volume();
         let mut rt = [0.0; NB];
         for b in 0..NB {
@@ -553,15 +752,15 @@ impl Scene {
                     surf += a[b];
                 }
             }
-            let mean = ((surf + extra[b]) / s).clamp(1e-4, 0.99);
-            rt[b] = 0.161 * v / (-s * (1.0 - mean).ln() + vol).max(1e-6);
+            let mean = ((surf + extra[b]) / s_eff).clamp(1e-4, 0.99);
+            rt[b] = 0.161 * v / (-s_eff * (1.0 - mean).ln() + vol).max(1e-6);
         }
         rt
     }
 
     /// Eyring reverberation time per band, s.
     pub fn eyring(&self) -> Bands {
-        self.eyring_with([0.0; NB])
+        self.eyring_with([0.0; NB], 0.0)
     }
 
     /// Sabine reverberation time per band, s.
@@ -598,6 +797,8 @@ pub struct EarlyReflection {
 pub struct SpeakerAcoustics {
     pub speaker: usize,
     pub distance_m: f64,
+    /// True if an inner room wall (L-shape cutout or U-shape notch) blocks the direct sound.
+    pub wall_blocked: bool,
     /// Objects in the way of the direct sound (indices into `Layout::objects`).
     pub blocked_by: Vec<usize>,
     /// What they take off the direct sound, dB per band.
@@ -747,7 +948,7 @@ fn trace(
         let e0 = e;
         let (mut pos, mut dir, mut travelled, mut order) = (src, d0, 0.0, 0u32);
         loop {
-            let (t, ax, pos_normal, mat) = scene.hit(pos, dir);
+            let (t, normal, mat) = scene.hit(pos, dir);
             if !t.is_finite() || t <= 0.0 {
                 break;
             }
@@ -784,21 +985,25 @@ fn trace(
             if !alive {
                 break;
             }
-            let sign = if pos_normal { 1.0 } else { -1.0 };
             if rng.uniform() < mat.scattering {
-                // Lambert: cosine-weighted about the normal.
+                // Lambert: cosine-weighted about `normal`.
                 let (u1, u2) = (rng.uniform(), rng.uniform());
                 let (r, phi) = (u1.sqrt(), 2.0 * PI * u2);
-                let (a, b) = ((ax + 1) % 3, (ax + 2) % 3);
-                let mut nd = [0.0; 3];
-                nd[ax] = sign * (1.0 - u1).max(0.0).sqrt();
-                nd[a] = r * phi.cos();
-                nd[b] = r * phi.sin();
-                dir = nd;
+                let cos_th = (1.0 - u1).max(0.0).sqrt();
+                let up = if normal[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] };
+                let t1 = unit3(cross(up, normal));
+                let t2 = cross(normal, t1);
+                let (cp, sp) = (r * phi.cos(), r * phi.sin());
+                dir = [
+                    normal[0] * cos_th + t1[0] * cp + t2[0] * sp,
+                    normal[1] * cos_th + t1[1] * cp + t2[1] * sp,
+                    normal[2] * cos_th + t1[2] * cp + t2[2] * sp,
+                ];
             } else {
-                dir[ax] = -dir[ax];
+                let vn = dot(dir, normal);
+                dir = [dir[0] - 2.0 * vn * normal[0], dir[1] - 2.0 * vn * normal[1], dir[2] - 2.0 * vn * normal[2]];
             }
-            pos[ax] += sign * 1e-7;
+            pos = [pos[0] + normal[0] * 1e-7, pos[1] + normal[1] * 1e-7, pos[2] + normal[2] * 1e-7];
             order += 1;
         }
     }
@@ -806,32 +1011,28 @@ fn trace(
 }
 
 /// Image-source reflections of order one off every surface, visible from both ends.
+#[allow(clippy::too_many_arguments)]
 fn first_reflections(
     scene: &Scene,
     idx: usize,
     s: V3,
     axis: V3,
     r: V3,
+    d_arr: f64,
     direct: &Bands,
     norm_g: &Bands,
 ) -> Vec<EarlyReflection> {
-    let d_dir = dist(s, r);
     let mut out = Vec::new();
-    let push = |surface: Surface, mat: &'static Material, image: V3, plane_axis: usize, plane: f64| {
-        let denom = r[plane_axis] - image[plane_axis];
-        if denom.abs() < 1e-9 {
-            return None;
-        }
-        let t = (plane - image[plane_axis]) / denom;
-        if !(0.0..=1.0).contains(&t) {
-            return None;
-        }
-        let p = lerp3(image, r, t);
+    let emit = |surface: Surface, mat: &'static Material, image: V3, p: V3| {
         let skip = match surface {
             Surface::Object { index, .. } => Some(index),
             _ => None,
         };
-        if scene.blocked(s, p, skip).is_some() || scene.blocked(p, r, skip).is_some() {
+        if scene.blocked(s, p, skip).is_some()
+            || scene.blocked(p, r, skip).is_some()
+            || scene.wall_blocked(s, p)
+            || scene.wall_blocked(p, r)
+        {
             return None;
         }
         let path = dist(image, r);
@@ -849,26 +1050,72 @@ fn first_reflections(
             surface,
             material: mat.name,
             point: to_point(p),
-            delay_ms: (path - d_dir) / C * 1000.0,
+            delay_ms: (path - d_arr).max(0.0) / C * 1000.0,
             level_db: level,
         })
     };
-    // Walls, floor and ceiling.
-    for ax in 0..3 {
-        for high in [false, true] {
-            let plane = if high { scene.room[ax] } else { 0.0 };
-            let mut image = s;
-            image[ax] = 2.0 * plane - s[ax];
-            // The material where it lands is known only once the point is: find it first.
-            let denom = r[ax] - image[ax];
-            if denom.abs() < 1e-9 {
-                continue;
-            }
-            let p = lerp3(image, r, (plane - image[ax]) / denom);
-            let (surface, mat) = scene.room_surface(ax, high, p);
-            if let Some(refl) = push(surface, mat, image, ax, plane) {
+    // 1. Floor (z = 0).
+    if s[2] > 1e-6 && r[2] > 1e-6 {
+        let image = [s[0], s[1], -s[2]];
+        let t = s[2] / (s[2] + r[2]);
+        let p = lerp3(image, r, t);
+        if scene.dims.contains_xy(p[0], p[1]) {
+            let mat = if scene.on_rug(p[0], p[1]) { &RUG } else { &FLOOR };
+            if let Some(refl) = emit(Surface::Floor, mat, image, p) {
                 out.push(refl);
             }
+        }
+    }
+    // 2. Ceiling facets (flat, slanted, gable slopes, or 5-plane double gable).
+    for &pl in &scene.ceiling_planes {
+        let image = pl.reflect_point(s);
+        let denom = dot(pl.normal, sub(r, image));
+        if denom.abs() < 1e-9 {
+            continue;
+        }
+        let t = -pl.signed_dist(image) / denom;
+        if !(0.0..=1.0).contains(&t) {
+            continue;
+        }
+        let p = lerp3(image, r, t);
+        if !scene.dims.contains_xy(p[0], p[1])
+            || !scene.ceiling_planes.iter().all(|other| other.signed_dist(p) >= -1e-5)
+        {
+            continue;
+        }
+        if let Some(refl) = emit(Surface::Ceiling, &CEILING, image, p) {
+            out.push(refl);
+        }
+    }
+    // 3. Bounded vertical walls (4 for Rect, 6 for L, 8 for U).
+    for &seg in &scene.walls {
+        if seg.signed_dist(s[0], s[1]) <= 1e-6 || seg.signed_dist(r[0], r[1]) <= 1e-6 {
+            continue;
+        }
+        let pl = seg.to_plane();
+        let image = pl.reflect_point(s);
+        let denom = dot(pl.normal, sub(r, image));
+        if denom.abs() < 1e-9 {
+            continue;
+        }
+        let t = -pl.signed_dist(image) / denom;
+        if !(0.0..=1.0).contains(&t) {
+            continue;
+        }
+        let p = lerp3(image, r, t);
+        let (lo, hi) = seg.span();
+        let along = if seg.is_constant_x() { p[1] } else { p[0] };
+        if along < lo - 1e-5
+            || along > hi + 1e-5
+            || p[2] < -1e-5
+            || p[2] > scene.dims.ceiling_height_at(p[0], p[1]) + 1e-5
+        {
+            continue;
+        }
+        let surface = Surface::Wall(wall_from_side(seg.side));
+        let mat = if scene.panel_at_seg(seg, p) { &PANELS } else { &WALLS };
+        if let Some(refl) = emit(surface, mat, image, p) {
+            out.push(refl);
         }
     }
     // Every outer face of every piece of furniture.
@@ -885,13 +1132,20 @@ fn first_reflections(
                 let mut image = s;
                 image[ax] = 2.0 * plane - s[ax];
                 let denom = r[ax] - image[ax];
-                let p = lerp3(image, r, (plane - image[ax]) / denom);
+                if denom.abs() < 1e-9 {
+                    continue;
+                }
+                let t = (plane - image[ax]) / denom;
+                if !(0.0..=1.0).contains(&t) {
+                    continue;
+                }
+                let p = lerp3(image, r, t);
                 let inside = (0..3).filter(|&i| i != ax).all(|i| p[i] >= ob.lo[i] - 1e-9 && p[i] <= ob.hi[i] + 1e-9);
                 if !inside {
                     continue;
                 }
                 let surface = Surface::Object { index: ob.object, top: ax == 2 && high };
-                if let Some(refl) = push(surface, ob.mat, image, ax, plane) {
+                if let Some(refl) = emit(surface, ob.mat, image, p) {
                     out.push(refl);
                 }
             }
@@ -920,6 +1174,10 @@ fn simulate_speaker(
     scene.make_room_for(seat);
     let d = dist(s, seat).max(0.05);
     let axis = unit3(sub(seat, s));
+    let wall_detour = wall_detour_m(scene.dims, s, seat);
+    let wall_blocked = wall_detour.is_some();
+    // Physical arrival distance (around an inner corner when wall-blocked, never through the wall).
+    let d_arr = d + wall_detour.unwrap_or(0.0);
     let (shadow_db, blocked_by) = scene.shadow(s, seat);
     let clear_below_m = blocked_by
         .iter()
@@ -935,17 +1193,22 @@ fn simulate_speaker(
     let g = dir_power(0.0);
     let mut direct = [0.0; NB];
     for b in 0..NB {
-        direct[b] = g[b] / norm_g[b] / (4.0 * PI * d * d) * (-AIR_M[b] * d).exp() * 10f64.powf(-shadow_db[b] / 10.0);
+        direct[b] = g[b] / norm_g[b] / (4.0 * PI * d_arr * d_arr)
+            * (-AIR_M[b] * d_arr).exp()
+            * 10f64.powf(-shadow_db[b] / 10.0);
     }
-    let reflections = first_reflections(&scene, idx, s, axis, seat, &direct, norm_g);
+    let reflections = first_reflections(&scene, idx, s, axis, seat, d_arr, &direct, norm_g);
     let seed = opts.seed ^ (idx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     let hist = trace(&scene, s, axis, seat, opts.rays.max(64), t_max, seed, norm_g, cancel)?;
 
-    let i0 = ((d / C / BIN_S) as usize).min(hist.len() - 1);
+    let i0 = ((d_arr / C / BIN_S) as usize).min(hist.len() - 1);
     let (mut rt60, mut edt, mut c50, mut c80, mut dr_db) = ([0.0; NB], [0.0; NB], [0.0; NB], [0.0; NB], [0.0; NB]);
     for b in 0..NB {
+        // Fold any reflected energy that intersected the 0.3 m receiver sphere slightly before `i0`
+        // into bin 0 instead of dropping it (keeps C50/C80/EDT consistent with D/R).
+        let pre_refl: f64 = hist[..i0].iter().map(|h| h[b]).sum();
         let mut total: Vec<f64> = hist[i0..].iter().map(|h| h[b]).collect();
-        total[0] += direct[b];
+        total[0] += direct[b] + pre_refl;
         let refl: f64 = hist.iter().map(|h| h[b]).sum();
         let early = |ms: usize| total.iter().take(ms).sum::<f64>();
         let all: f64 = total.iter().sum();
@@ -964,18 +1227,21 @@ fn simulate_speaker(
     }
     let mids = [2usize, 3, 4];
     let ref_e: f64 = mids.iter().map(|&b| direct[b]).sum();
+    let pre_mids: f64 = mids.iter().map(|&b| hist[..i0].iter().map(|h| h[b]).sum::<f64>()).sum();
     let echogram = (0..ECHO_MS)
         .map(|i| {
             let e: f64 = mids
                 .iter()
                 .map(|&b| hist.get(i0 + i).map_or(0.0, |h| h[b]) + if i == 0 { direct[b] } else { 0.0 })
-                .sum();
+                .sum::<f64>()
+                + if i == 0 { pre_mids } else { 0.0 };
             db(e / ref_e.max(1e-30)).max(-60.0)
         })
         .collect();
     Some(SpeakerAcoustics {
         speaker: idx,
         distance_m: d,
+        wall_blocked,
         blocked_by,
         shadow_db,
         clear_below_m,
@@ -998,7 +1264,7 @@ pub fn simulate(layout: &Layout, opts: &SimOptions, cancel: &AtomicBool) -> Opti
     let eyring = scene.eyring();
     let sabine = scene.sabine();
     let (absorption, surface) = scene.absorption();
-    let t_max = (1.2 * eyring.iter().copied().fold(0.0, f64::max)).clamp(0.3, 2.5);
+    let t_max = (1.2 * eyring.iter().copied().fold(0.0, f64::max)).clamp(0.3, 6.0);
     let norm_g = dir_mean();
     let mains: Vec<(usize, PlannedSpeaker)> = layout
         .speakers
@@ -1084,12 +1350,12 @@ pub fn simulate(layout: &Layout, opts: &SimOptions, cancel: &AtomicBool) -> Opti
 }
 
 /// What the clarity map needs of the room: per main speaker its position and aim, and per band
-/// the reverberation time and the room constant R = A / (1 − ᾱ), m².
+/// the Eyring reverberation time and effective absorption area `A_eff = 0.161·V/T = −S ln(1−ᾱ_s) + A_vol`, m².
 struct ClarityModel {
     scene: Scene,
     sources: Vec<(V3, V3)>,
     rt: Bands,
-    room_const: Bands,
+    a_eff: Bands,
     norm_g: Bands,
 }
 
@@ -1110,34 +1376,38 @@ impl ClarityModel {
         for (s, _) in &sources {
             scene.make_room_for(*s);
         }
-        let (parts, surface) = scene.absorption();
         let rt = scene.eyring();
-        let room_const = std::array::from_fn(|b| {
-            let a: f64 = parts.iter().map(|(_, a)| a[b]).sum();
-            let mean = (a / surface).clamp(1e-4, 0.95);
-            a / (1.0 - mean)
-        });
-        Self { scene, sources, rt, room_const, norm_g: dir_mean() }
+        let v = scene.volume();
+        // Barron & Lee (1988) revised theory uses A_eff = 0.161·V / T (the exponential factor
+        // exp(−13.82·d/(c·T)) already accounts for missing energy before arrival, so dividing by
+        // (1 − ᾱ) as well would double-count it and conflate volume absorption with surface α).
+        let a_eff = std::array::from_fn(|b| 0.161 * v / rt[b].max(1e-6));
+        Self { scene, sources, rt, a_eff, norm_g: dir_mean() }
     }
 
     /// Clarity C50 in the mids (mean of 500 Hz and 1 kHz, dB) for ears at `r`, all main speakers
     /// playing; NaN inside furniture that reaches above the ears.
     fn c50_at(&self, r: V3) -> f64 {
-        if self.sources.is_empty() || self.scene.obstacles.iter().any(|ob| ob.contains(r)) {
+        if self.sources.is_empty()
+            || !self.scene.dims.contains_xy(r[0], r[1])
+            || !self.scene.dims.fits_under_ceiling(r[0], r[1], r[2], 0.02)
+            || self.scene.obstacles.iter().any(|ob| ob.contains(r))
+        {
             return f64::NAN;
         }
         let mut sum = 0.0;
         for b in MID {
             let (mut early, mut late) = (0.0, 0.0);
             let decay = 13.82 / self.rt[b].max(0.05);
-            let reverb = 4.0 / self.room_const[b].max(1e-6);
+            let reverb = 4.0 / self.a_eff[b].max(1e-6);
             for &(s, axis) in &self.sources {
                 let d = dist(s, r).max(0.1);
+                let d_arr = d + wall_detour_m(self.scene.dims, s, r).unwrap_or(0.0);
                 let g = dir_power(dot(unit3(sub(r, s)), axis).clamp(-1.0, 1.0).acos())[b] / self.norm_g[b];
                 let (loss, _) = self.scene.shadow(s, r);
-                early += g / (4.0 * PI * d * d) * (-AIR_M[b] * d).exp() * 10f64.powf(-loss[b] / 10.0);
+                early += g / (4.0 * PI * d_arr * d_arr) * (-AIR_M[b] * d_arr).exp() * 10f64.powf(-loss[b] / 10.0);
                 // Barron & Lee: the reflected energy decays from the moment of emission.
-                let at_direct = (-decay * d / C).exp();
+                let at_direct = (-decay * d_arr / C).exp();
                 let after_50 = (-decay * 0.05).exp();
                 early += reverb * at_direct * (1.0 - after_50);
                 late += reverb * at_direct * after_50;
@@ -1166,7 +1436,9 @@ pub fn clarity_map(layout: &Layout, xs: &[f64], ys: &[f64], cancel: &AtomicBool)
             return None;
         }
         for (i, &x) in xs.iter().enumerate() {
-            values[j * xs.len() + i] = model.c50_at([x, y, seat.z]);
+            if room.fits_under_ceiling(x, y, seat.z, 0.05) {
+                values[j * xs.len() + i] = model.c50_at([x, y, seat.z]);
+            }
         }
     }
     Some((values, model.c50_at(p3(seat))))
@@ -1244,8 +1516,23 @@ fn tips(layout: &Layout, scene: &Scene, a: &Acoustics) -> Vec<Tip> {
     if a.speakers.is_empty() {
         return Vec::new();
     }
-    // 1. Something in the way of the direct sound.
+    // 1. Something in the way of the direct sound (room wall / notch, or furniture).
     for s in &a.speakers {
+        if s.wall_blocked {
+            items.push((
+                98.0,
+                Tip::new(
+                    TipKind::Warn,
+                    format!(
+                        "A wall blocks {}: the treble arrives {:.0} dB weaker. Move it or the seat into line of sight.",
+                        speaker_label(layout, s.speaker),
+                        s.shadow_db[B4K],
+                    ),
+                    "There is no direct path around the room corner. Midrange and treble diffract around it weakly, \
+                     dulling the sound and collapsing the stereo image.",
+                ),
+            ));
+        }
         for (j, &k) in s.blocked_by.iter().enumerate() {
             let below = s.clear_below_m.get(j).copied().unwrap_or(0.0);
             let fix = if below > 0.15 {
@@ -1285,15 +1572,21 @@ fn tips(layout: &Layout, scene: &Scene, a: &Acoustics) -> Vec<Tip> {
     }
     if let Some(r) = worst {
         let where_ = surface_label(layout, r.surface, r.material);
+        let rel_db = r.level_db[B2K];
+        let rel_phrase = if rel_db <= -0.5 {
+            format!("{:.0} dB below the direct sound", -rel_db)
+        } else if rel_db >= 0.5 {
+            format!("{:.0} dB above the direct sound", rel_db)
+        } else {
+            "as loud as the direct sound".to_string()
+        };
         items.push((
             85.0,
             Tip::new(
                 TipKind::Warn,
                 format!(
-                    "The {where_} reflects {} {:.0} dB below the direct sound, {:.1} ms late. Move it or cover it \
-                     with something soft.",
+                    "The {where_} reflects {} {rel_phrase}, {:.1} ms late. Move it or cover it with something soft.",
                     speaker_label(layout, r.speaker),
-                    -r.level_db[B2K],
                     r.delay_ms,
                 ),
                 "A reflection this strong and this early adds a comb filter: regularly spaced peaks and dips that \
@@ -1308,18 +1601,23 @@ fn tips(layout: &Layout, scene: &Scene, a: &Acoustics) -> Vec<Tip> {
         let mut ideas = Vec::new();
         let floor_a = FLOOR.alpha;
         if scene.rugs.is_empty() {
-            let area = 2.8_f64.min(0.3 * scene.room[0] * scene.room[1]);
+            let area = 2.8_f64.min(0.3 * scene.dims.width * scene.dims.length);
             let gain = (0..NB).map(|b| area * (RUG.alpha[b] - floor_a[b])).collect::<Vec<_>>();
-            let after = scene.eyring_with(std::array::from_fn(|b| gain[b]));
+            let after = scene.eyring_with(std::array::from_fn(|b| gain[b]), 0.0);
             ideas.push(format!("a rug → {:.2} s", mid(&after)));
         }
         if !layout.objects.iter().any(|o| o.kind == ObjectKind::Sofa || o.kind == ObjectKind::Bed) {
-            let area = 6.5;
-            let after = scene.eyring_with(SOFA.alpha.map(|v| v * area));
+            // Typical 2.0 × 0.9 × 0.85 m sofa: 6.73 m² exposed surface covering 1.8 m² of floor.
+            let (exposed, footprint) = (6.73, 1.8);
+            let after = scene.eyring_with(
+                std::array::from_fn(|b| exposed * SOFA.alpha[b] - footprint * floor_a[b]),
+                exposed - footprint,
+            );
             ideas.push(format!("a sofa → {:.2} s", mid(&after)));
         }
-        let panel_area = 4.0 * crate::planner::PANEL_WIDTH_M * (PANEL_Z_M.1.min(scene.room[2]) - PANEL_Z_M.0).max(0.0);
-        let after = scene.eyring_with(std::array::from_fn(|b| panel_area * (PANELS.alpha[b] - WALLS.alpha[b])));
+        let panel_area =
+            4.0 * crate::planner::PANEL_WIDTH_M * (PANEL_Z_M.1.min(scene.dims.mean_height()) - PANEL_Z_M.0).max(0.0);
+        let after = scene.eyring_with(std::array::from_fn(|b| panel_area * (PANELS.alpha[b] - WALLS.alpha[b])), 0.0);
         ideas.push(format!("four panels at the reflection points → {:.2} s", mid(&after)));
         items.push((
             if rt > 1.5 * hi { 80.0 } else { 60.0 },
@@ -1394,7 +1692,7 @@ mod tests {
     use crate::planner::LayoutPreset;
 
     fn stereo(live: Liveliness) -> Layout {
-        let mut l = Layout::preset(RoomDims { width: 4.5, length: 6.0, height: 2.6 }, LayoutPreset::Stereo);
+        let mut l = Layout::preset(RoomDims::new(4.5, 6.0, 2.6), LayoutPreset::Stereo);
         l.rt60_s = live.rt60_s();
         l
     }
@@ -1579,9 +1877,11 @@ mod tests {
         let (v, at_seat) = clarity_map(&l, &xs, &ys, &AtomicBool::new(false)).unwrap();
         assert_eq!(v.len(), xs.len() * ys.len());
         assert!(v.iter().all(|c| c.is_finite()));
-        // Closer to the speakers (front, row 2) is clearer than the back of the room.
+        // Clarity falls monotonically with distance from the speakers toward the back of the room.
         let row = |j: usize| v[j * xs.len()..(j + 1) * xs.len()].iter().sum::<f64>() / xs.len() as f64;
-        assert!(row(2) > row(22) + 3.0, "front {:.1} dB, back {:.1} dB", row(2), row(22));
+        assert!(row(2) > row(5) && row(5) > row(22), "r2={:.1}, r5={:.1}, r22={:.1}", row(2), row(5), row(22));
+        assert!(row(2) > row(22) + 2.5, "near-front {:.1} dB, back {:.1} dB", row(2), row(22));
+        assert!(row(5) > row(22) + 2.0, "front {:.1} dB, back {:.1} dB", row(5), row(22));
         // The statistical estimate agrees with the ray tracer at the seat.
         let traced = mid(&run(&l).c50);
         assert!((at_seat - traced).abs() < 3.0, "map {at_seat:.1} dB, rays {traced:.1} dB");
@@ -1599,7 +1899,7 @@ mod tests {
             j * xs.len() + i
         };
         let behind = cell(s.x, s.y + 2.0);
-        assert!(v2[behind] < v[behind] - 0.8, "{:.1} → {:.1}", v[behind], v2[behind]);
+        assert!(v2[behind] < v[behind] - 0.5, "{:.1} → {:.1}", v[behind], v2[behind]);
         assert!(v2[cell(s.x, s.y + 0.8)].is_nan());
         let far_side = cell(room.width - s.x, s.y + 2.0);
         assert!((v2[far_side] - v[far_side]).abs() < 0.3);
@@ -1619,5 +1919,232 @@ mod tests {
         l.speakers.clear();
         let a = run(&l);
         assert!(a.speakers.is_empty() && a.tips.is_empty() && a.rt60 == a.eyring);
+    }
+
+    #[test]
+    fn slanted_and_gable_ceilings_trace_cleanly_and_shift_ceiling_reflection() {
+        use crate::room::{RidgeAxis, SlopeWall};
+        let flat = stereo(Liveliness::Furnished);
+        let mut sloped = flat.clone();
+        sloped.room = RoomDims::slanted(4.5, 6.0, 1.8, 3.4, SlopeWall::Back);
+        let a_flat = run(&flat);
+        let a_sloped = run(&sloped);
+        // Same volume, slightly larger surface area (slanted ceiling is longer than floor).
+        assert!((a_flat.volume_m3 - a_sloped.volume_m3).abs() < 1e-9);
+        assert!(a_sloped.surface_m2 > a_flat.surface_m2 + 0.1);
+        // Ray-traced decay matches Eyring on the sloped room.
+        for b in 0..NB {
+            let ratio = a_sloped.rt60[b] / a_sloped.eyring[b];
+            assert!(
+                (0.75..1.35).contains(&ratio),
+                "sloped band {b}: traced {:.3} Eyring {:.3}",
+                a_sloped.rt60[b],
+                a_sloped.eyring[b]
+            );
+        }
+        // First ceiling reflection lands on the slanted ceiling plane (exact z = h(x, y)) and
+        // arrives earlier than in the 2.6 m flat room because the front half is lower.
+        let c_flat = a_flat.speakers[0].reflections.iter().find(|r| r.surface == Surface::Ceiling).unwrap();
+        let c_sloped = a_sloped.speakers[0].reflections.iter().find(|r| r.surface == Surface::Ceiling).unwrap();
+        let expected_z = sloped.room.ceiling_height_at(c_sloped.point.x, c_sloped.point.y);
+        assert!((c_sloped.point.z - expected_z).abs() < 1e-6, "z={} vs {expected_z}", c_sloped.point.z);
+        assert!(
+            c_sloped.delay_ms < c_flat.delay_ms,
+            "sloped {:.2} ms vs flat {:.2} ms",
+            c_sloped.delay_ms,
+            c_flat.delay_ms
+        );
+
+        // Gable ceiling with low eaves: ray tracing matches Eyring and clarity_map masks low eaves.
+        let mut gable = flat.clone();
+        gable.room = RoomDims::gable(4.5, 6.0, 0.9, 3.5, RidgeAxis::FrontToBack);
+        gable.clamp_into_room();
+        let a_gable = run(&gable);
+        for b in 0..NB {
+            let ratio = a_gable.rt60[b] / a_gable.eyring[b];
+            assert!(
+                (0.7..1.4).contains(&ratio),
+                "gable band {b}: traced {:.3} Eyring {:.3}",
+                a_gable.rt60[b],
+                a_gable.eyring[b]
+            );
+        }
+        let xs: Vec<f64> = (0..18).map(|i| (i as f64 + 0.5) * gable.room.width / 18.0).collect();
+        let ys: Vec<f64> = (0..12).map(|j| (j as f64 + 0.5) * gable.room.length / 12.0).collect();
+        let (v, _) = clarity_map(&gable, &xs, &ys, &AtomicBool::new(false)).unwrap();
+        // Near left/right walls where ceiling < ear height, clarity is NaN; near centre it's finite.
+        assert!(v[0].is_nan());
+        assert!(v[9].is_finite());
+    }
+
+    #[test]
+    fn l_shape_u_shape_and_double_gable_ray_tracing_occlusion_and_diffraction() {
+        use crate::room::{CutoutCorner, Footprint, SlopeWall};
+
+        // 1. L-shape room: ray-traced decay agrees with Eyring and clarity_map masks cutout.
+        let l_room = RoomDims::new(5.0, 6.0, 2.6).with_footprint(Footprint::LShape {
+            corner: CutoutCorner::BackRight,
+            cut_width: 2.2,
+            cut_length: 2.8,
+        });
+        let mut lay = Layout::preset(l_room, LayoutPreset::Stereo);
+        lay.rt60_s = Liveliness::Furnished.rt60_s();
+        let a_l = run(&lay);
+        for b in 0..NB {
+            let ratio = a_l.rt60[b] / a_l.eyring[b];
+            assert!(
+                (0.65..1.45).contains(&ratio),
+                "L-shape band {b}: traced {:.3} Eyring {:.3}",
+                a_l.rt60[b],
+                a_l.eyring[b]
+            );
+        }
+        let xs: Vec<f64> = (0..10).map(|i| (i as f64 + 0.5) * l_room.width / 10.0).collect();
+        let ys: Vec<f64> = (0..12).map(|j| (j as f64 + 0.5) * l_room.length / 12.0).collect();
+        let (cv, _) = clarity_map(&lay, &xs, &ys, &AtomicBool::new(false)).unwrap();
+        // Cutout cell at bottom-right is NaN; valid interior cell is finite.
+        assert!(cv[11 * 10 + 9].is_nan(), "L cutout cell must be NaN");
+        assert!(cv[3 * 10 + 2].is_finite(), "L interior cell must be finite");
+
+        // Around-the-corner occlusion triggers Maekawa corner diffraction loss!
+        let mut around = lay.clone();
+        around.seat = Point3::new(2.2, 5.5, 1.1);
+        around.speakers[0].pos = Point3::new(4.6, 2.8, 1.0);
+        around.speakers[1].pos = Point3::new(1.2, 1.2, 1.0);
+        let a_around = run(&around);
+        assert!(
+            a_around.speakers[0].shadow_db[B2K] > 6.0,
+            "around-corner speaker should have Maekawa diffraction loss, got {:.2} dB",
+            a_around.speakers[0].shadow_db[B2K]
+        );
+        assert!(
+            a_around.speakers[1].shadow_db[B2K] < 0.1,
+            "line-of-sight speaker should have ~0 shadow loss, got {:.2} dB",
+            a_around.speakers[1].shadow_db[B2K]
+        );
+
+        // 2. U-shape room: ray-traced decay is finite and clarity_map masks the U-notch.
+        let u_room = RoomDims::new(6.0, 5.0, 2.6).with_footprint(Footprint::UShape {
+            side: SlopeWall::Back,
+            notch_width: 2.0,
+            notch_depth: 2.0,
+            notch_offset: 0.0,
+        });
+        let mut u_lay = Layout::preset(u_room, LayoutPreset::Stereo);
+        u_lay.rt60_s = Liveliness::Furnished.rt60_s();
+        let a_u = run(&u_lay);
+        assert!(a_u.rt60.iter().all(|v| v.is_finite() && *v > 0.1));
+        let uxs: Vec<f64> = (0..12).map(|i| (i as f64 + 0.5) * u_room.width / 12.0).collect();
+        let uys: Vec<f64> = (0..10).map(|j| (j as f64 + 0.5) * u_room.length / 10.0).collect();
+        let (ucv, _) = clarity_map(&u_lay, &uxs, &uys, &AtomicBool::new(false)).unwrap();
+        // Centre-back notch cell (x=3.0, y=4.5) is NaN; left wing (x=1.0, y=4.5) is finite.
+        assert!(ucv[9 * 12 + 6].is_nan(), "U notch cell must be NaN");
+        assert!(ucv[9 * 12 + 2].is_finite(), "U wing cell must be finite");
+
+        // 3. DoubleGable (Attic): ray-traced decay agrees with Eyring and ceiling bounce hits exact z = h(x, y).
+        let attic = RoomDims::double_gable(5.0, 6.0, 1.2, 3.0, 1.3);
+        let mut a_lay = Layout::preset(attic, LayoutPreset::Stereo);
+        a_lay.rt60_s = Liveliness::Furnished.rt60_s();
+        a_lay.clamp_into_room();
+        let res_a = run(&a_lay);
+        for b in 0..NB {
+            let ratio = res_a.rt60[b] / res_a.eyring[b];
+            assert!(
+                (0.70..1.40).contains(&ratio),
+                "DoubleGable band {b}: traced {:.3} Eyring {:.3}",
+                res_a.rt60[b],
+                res_a.eyring[b]
+            );
+        }
+        let c_refl = res_a.speakers[0].reflections.iter().find(|r| r.surface == Surface::Ceiling).unwrap();
+        let hz = attic.ceiling_height_at(c_refl.point.x, c_refl.point.y);
+        assert!((c_refl.point.z - hz).abs() < 1e-6, "attic ceiling hit z={} vs {hz}", c_refl.point.z);
+    }
+
+    #[test]
+    fn u_shape_notch_detour_stays_inside_room_and_reports_wall_blocked() {
+        use crate::room::{Footprint, SlopeWall};
+
+        let u_room = RoomDims::new(3.8, 3.8, 2.5).with_footprint(Footprint::UShape {
+            side: SlopeWall::Front,
+            notch_width: 1.4,
+            notch_depth: 1.4,
+            notch_offset: 0.0,
+        });
+        let mut lay = Layout::preset(u_room, LayoutPreset::Stereo);
+        lay.seat = Point3::new(0.45, 1.9, 1.1);
+        lay.speakers[0].pos = Point3::new(3.2, 0.25, 1.0);
+        lay.speakers[1].pos = Point3::new(3.2, 3.55, 1.0);
+
+        // Detour from Left (3.2, 0.25) to seat (0.45, 1.9) must go around the right corner (2.6, 1.4),
+        // not cut illegally through the notch to the left corner (1.2, 1.4).
+        let delta = wall_detour_m(u_room, p3(lay.speakers[0].pos), p3(lay.seat)).expect("wall blocked");
+        assert!(delta > 0.25, "expected valid corner detour > 0.25 m, got {delta:.3} m");
+        assert!(wall_detour_m(u_room, p3(lay.speakers[1].pos), p3(lay.seat)).is_none());
+
+        let a = run(&lay);
+        assert!(a.speakers[0].wall_blocked);
+        assert!(!a.speakers[1].wall_blocked);
+        assert!(a.speakers[0].shadow_db[B4K] > 15.0, "got {:.1} dB", a.speakers[0].shadow_db[B4K]);
+        assert!(a.tips.iter().any(|t| t.kind == TipKind::Warn && t.text.contains("wall blocks")));
+    }
+
+    #[test]
+    fn continuous_furnishings_smooth_maekawa_rug_overlap_and_clarity_barron_lee() {
+        // 1. Continuous furnishings interpolation matches Liveliness presets and is monotonic.
+        for l in Liveliness::ALL {
+            let got = furnishings_per_m3_for_rt60(l.rt60_s());
+            let want = furnishings_per_m3(l);
+            for b in 0..NB {
+                assert!((got[b] - want[b]).abs() < 1e-12);
+            }
+        }
+        let mid_f = furnishings_per_m3_for_rt60(0.55);
+        assert!(
+            mid_f[3] > furnishings_per_m3(Liveliness::Bare)[3]
+                && mid_f[3] < furnishings_per_m3(Liveliness::Furnished)[3]
+        );
+
+        // 2. Smooth Maekawa onset at tiny detours (no 4.77 dB cliff for 0.1 mm grazing).
+        assert!(barrier_loss_db(1e-4, 125.0) < 0.5, "grazing loss too high: {}", barrier_loss_db(1e-4, 125.0));
+
+        // 3. Sofa resting on a rug conserves total floor area (no double-subtraction).
+        let mut lay = stereo(Liveliness::Bare);
+        lay.objects.push(RoomObject { kind: ObjectKind::Rug, x: 1.0, y: 2.0, w: 2.5, d: 2.0, h: 0.0 });
+        lay.objects.push(RoomObject { kind: ObjectKind::Sofa, x: 1.2, y: 2.5, w: 2.0, d: 0.9, h: 0.85 });
+        let scene = Scene::new(&lay);
+        let (parts, surface) = scene.absorption();
+        let rug_a = parts.iter().find(|(n, _)| n == RUG.name).unwrap().1[3];
+        // Exposed rug = 2.5*2.0 - 2.0*0.9 = 3.2 m².
+        assert!((rug_a / RUG.alpha[3] - 3.2).abs() < 1e-6, "exposed rug area = {}", rug_a / RUG.alpha[3]);
+        // Total surface = floor_total - sofa_footprint + sofa_exposed + walls + ceiling.
+        let expected_surf = lay.room.surface() - 1.8 + (1.8 + 2.0 * 0.85 * (2.0 + 0.9));
+        assert!((surface - expected_surf).abs() < 1e-6, "surface {surface} vs {expected_surf}");
+
+        // 4. Barron & Lee ClarityModel in a large treated room matches ray tracing (no double (1-α)).
+        let mut big = Layout::preset(RoomDims::new(8.0, 10.0, 4.0), LayoutPreset::Stereo);
+        big.rt60_s = Liveliness::Treated.rt60_s();
+        let traced = mid(&run(&big).c50);
+        let (_, map_seat) = clarity_map(&big, &[4.0], &[6.2], &AtomicBool::new(false)).unwrap();
+        assert!((map_seat - traced).abs() < 2.5, "large treated room: map {map_seat:.2} dB vs rays {traced:.2} dB");
+
+        // 5. Tall rooms (> 10 m ceiling) keep their full height up to 40 m (matching RoomDims::is_valid).
+        let tall = Layout::preset(RoomDims::new(10.0, 12.0, 14.0), LayoutPreset::Stereo);
+        let at = run(&tall);
+        assert!((at.volume_m3 - tall.room.volume()).abs() < 1e-6, "tall room clamped: {}", at.volume_m3);
+
+        // 6. When furniture heavily shadows the direct path so an unblocked reflection is louder
+        //    than the direct sound, the tip prose must not print a negative "dB below" value.
+        let mut shad = stereo(Liveliness::Bare);
+        // Place a tall cabinet right in front of Left speaker (blocking direct path, leaving right wall open).
+        let sp = shad.speakers[0].pos;
+        let seat = shad.seat;
+        let mx = 0.5 * (sp.x + seat.x);
+        let my = 0.5 * (sp.y + seat.y);
+        shad.objects.push(RoomObject { kind: ObjectKind::Cabinet, x: mx - 0.35, y: my - 0.15, w: 0.7, d: 0.3, h: 2.2 });
+        let a_shad = run(&shad);
+        for tip in &a_shad.tips {
+            assert!(!tip.text.contains(" -") || !tip.text.contains("dB below"), "sign flip in tip: {}", tip.text);
+        }
     }
 }

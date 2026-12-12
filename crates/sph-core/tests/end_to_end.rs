@@ -243,3 +243,90 @@ fn chain_check_flags_loudness_compensation() {
     assert!(!r.ok);
     assert!(r.problems[0].contains("loudness"), "{:?}", r.problems);
 }
+
+#[test]
+fn stereo_shared_sub_combined_and_two_pass_end_to_end() {
+    use sph_core::linking::link_with_min_hz;
+    use sph_core::stereo_sub::{extract_stereo_sub, StereoSubKind};
+
+    let mut room = SimRoom::stereo_shared_sub(61);
+    room.shared_sub.as_mut().unwrap().crossover_hz = 100.0;
+    let m_full = run(&room, &[0, 1]).unwrap();
+
+    // 1. Plain stereo mode auto-detects the shared subwoofer and emits a chain note.
+    let rep_plain = build_report(
+        &m_full,
+        None,
+        &ReportOptions {
+            roles: vec![Role::Left, Role::Right],
+            channel_count: 2,
+            stereo_sub: StereoSubKind::None,
+            ..Default::default()
+        },
+    );
+    assert!(rep_plain.shared_sub.is_some_and(|d| d.detected), "{:?}", rep_plain.shared_sub);
+    assert!(
+        rep_plain.chain_notes.iter().any(|n| n.contains("Shared sub (2.1)")),
+        "expected shared sub chain note: {:?}",
+        rep_plain.chain_notes
+    );
+
+    // 2. Combined mode suppresses the reminder, labels the system sum clearly, and links cleanly
+    //    when only the subwoofer moves (even with a 100 Hz crossover).
+    let rep_comb = build_report(
+        &m_full,
+        None,
+        &ReportOptions {
+            roles: vec![Role::Left, Role::Right],
+            channel_count: 2,
+            stereo_sub: StereoSubKind::Combined,
+            ..Default::default()
+        },
+    );
+    assert!(!rep_comb.chain_notes.iter().any(|n| n.contains("Shared sub (2.1)")));
+    let a_comb = assess(
+        &[TakeInput { measurement: &m_full, report: &rep_comb, calibration: None, point: 0 }],
+        &AssessOptions { shared_sub: true, crossover_hz: None, ..Default::default() },
+    );
+    let sv_comb = a_comb.system.as_ref().expect("system view");
+    assert!(sv_comb.label.contains("Subwoofer (shared)"), "{}", sv_comb.label);
+
+    let mut moved_sub_room = room.clone();
+    moved_sub_room.shared_sub.as_mut().unwrap().speaker.pos = Point3::new(3.9, 5.2, 0.3);
+    moved_sub_room.seed += 7;
+    let m_moved = run(&moved_sub_room, &[0, 1]).unwrap();
+    let lnk = link_with_min_hz(&m_full, None, &m_moved, None, &[2], &[], room.speed_of_sound, 250.0);
+    assert!(!lnk.mic_moved_suspected, "moving sub should not trigger mic_moved: {lnk:?}");
+    assert!(lnk.anchor.is_some(), "unchanged mains must anchor: {lnk:?}");
+
+    // 3. Two-pass separated mode extracts the sub cleanly and unlocks alignment & sub curve.
+    let mut pass1 = room.clone();
+    pass1.shared_sub.as_mut().unwrap().muted = true;
+    pass1.seed += 11;
+    let m_mains = run(&pass1, &[0, 1]).unwrap();
+    let sep = extract_stereo_sub(&m_mains, &m_full, 0, 1, 2).expect("extract sub");
+    let rep_sep = build_report(
+        &sep.measurement,
+        None,
+        &ReportOptions {
+            roles: vec![Role::Left, Role::Right, Role::Sub],
+            channel_count: 3,
+            stereo_sub: StereoSubKind::Separated,
+            ..Default::default()
+        },
+    );
+    assert_eq!(rep_sep.speakers.len(), 3);
+    assert_eq!(rep_sep.speakers[2].label, "Subwoofer (2.1)");
+    assert!(rep_sep.speakers[2].is_sub);
+    let a_sep = assess(
+        &[TakeInput { measurement: &sep.measurement, report: &rep_sep, calibration: None, point: 0 }],
+        &AssessOptions {
+            crossover_hz: None,
+            align_crossover_hz: Some(sep.estimated_crossover_hz),
+            ..Default::default()
+        },
+    );
+    let sv_sep = a_sep.system.as_ref().expect("separated system view");
+    assert_eq!(sv_sep.channels, vec![0, 1, 2]);
+    assert!(sv_sep.alignment.is_some());
+}

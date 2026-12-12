@@ -25,8 +25,12 @@ use sph_core::level::{
 };
 use sph_core::plan::{MeasurementPlan, PlanSettings};
 use sph_core::preference::TargetCurve;
-use sph_core::room::{speed_of_sound, Geometry, Point3, RoomDims};
+use sph_core::room::{
+    speed_of_sound, Ceiling, CutoutCorner, Footprint, Geometry, Point3, RidgeAxis, RoomDims, SlopeWall, MIN_CUTOUT_M,
+    MIN_WING_M,
+};
 use sph_core::score::EqPlan;
+use sph_core::stereo_sub::{extract_stereo_sub, SeparateSubError, StereoSubKind};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -107,6 +111,55 @@ enum Kind {
     Point { position: usize, point: MicPoint },
 }
 
+/// Pass 1 (mains only, sub off) waiting for Pass 2 (sub on) in `StereoSubKind::Separated` mode.
+struct PendingMainsPass {
+    kind: Kind,
+    template: Option<TakeData>,
+    output_id: String,
+    left_ch: usize,
+    right_ch: usize,
+    sub_ch: usize,
+    mains_measurement: Measurement,
+    mains_notes: Vec<String>,
+    ref_distance_m: Option<f64>,
+    moved: Option<Vec<usize>>,
+    geometry_demo: Option<Geometry>,
+}
+
+/// Cached mains-only pass at the main seat (`point == 0`), reused during a sub crawl when the
+/// user declares only the subwoofer moved (always verified acoustically above 500 Hz).
+struct MainsBaseline {
+    output_id: String,
+    left_ch: usize,
+    right_ch: usize,
+    measurement: Measurement,
+}
+
+/// How a `start_measure` worker run handles stereo 2.1.
+enum StereoRunMode {
+    Normal {
+        stereo_sub: StereoSubKind,
+    },
+    /// Pass 1 of 2: mains only (subwoofer off / turned down).
+    SeparatePass1 {
+        left_ch: usize,
+        right_ch: usize,
+        sub_ch: usize,
+    },
+    /// Pass 2 of 2: mains + subwoofer on, subtracted against `mains_measurement`.
+    SeparatePass2 {
+        mains_measurement: Box<Measurement>,
+        mains_notes: Vec<String>,
+        left_ch: usize,
+        right_ch: usize,
+        sub_ch: usize,
+        reused_baseline: bool,
+        ref_distance_m: Option<f64>,
+        moved: Option<Vec<usize>>,
+        geometry_demo: Option<Box<Geometry>>,
+    },
+}
+
 /// Room view state.
 #[derive(Default)]
 pub struct RoomUi {
@@ -156,6 +209,10 @@ pub struct State {
     /// Speakers the user says they moved for the next position.
     pub moved: BTreeSet<usize>,
     pub sequence: Option<Sequence>,
+    /// Pending Pass 1 (Sub OFF) waiting for Pass 2 (Sub ON) in separated stereo 2.1 mode.
+    pending_mains: Option<PendingMainsPass>,
+    /// Cached mains-only pass at the main seat for single-sweep sub crawls.
+    mains_baseline: Option<MainsBaseline>,
     /// Players we paused and will resume.
     pub paused: Option<PausedMedia>,
     /// The room as entered (latest layout).
@@ -186,6 +243,8 @@ impl State {
                 target,
                 eq_plan,
                 crossover_hz: s.crossover_hz(),
+                align_crossover_hz: None,
+                shared_sub: false,
                 align_subs: s.align_subs,
                 stereo_angle_deg: None,
                 display_smoothing: smoothing,
@@ -232,8 +291,71 @@ impl State {
         self.outputs.get(self.output).is_some_and(|d| d.is_demo())
     }
 
-    pub fn has_sub(&self) -> bool {
+    pub fn is_demo_stereo_sub(&self) -> bool {
+        self.output_id() == sph_audio::DEMO_STEREO_SUB_ID
+    }
+
+    /// True if an explicit discrete output channel is assigned `Role::Sub` and enabled.
+    pub fn has_discrete_sub(&self) -> bool {
         self.enabled_channels().iter().any(|c| self.role(*c).is_sub())
+    }
+
+    /// Enabled `(Left, Right)` channel pair when both are active.
+    pub fn stereo_pair_channels(&self) -> Option<(usize, usize)> {
+        let en = self.enabled_channels();
+        let l = en.iter().copied().find(|&c| self.role(c) == Role::Left)?;
+        let r = en.iter().copied().find(|&c| self.role(c) == Role::Right)?;
+        Some((l, r))
+    }
+
+    /// Whether the stereo-fed 2.1 shared-subwoofer option applies to the current output.
+    pub fn can_stereo_sub(&self) -> bool {
+        self.output_channels >= 2 && !self.has_discrete_sub() && self.stereo_pair_channels().is_some()
+    }
+
+    /// Active stereo 2.1 mode for the current output device.
+    pub fn stereo_sub_mode(&self) -> StereoSubKind {
+        if !self.can_stereo_sub() {
+            return StereoSubKind::None;
+        }
+        let id = self.output_id();
+        self.settings.stereo_sub.get(&id).copied().unwrap_or(if id == sph_audio::DEMO_STEREO_SUB_ID {
+            StereoSubKind::Separated
+        } else {
+            StereoSubKind::None
+        })
+    }
+
+    /// Channel index used for a virtual stereo-2.1 subwoofer (one past the physical outputs).
+    pub fn virtual_sub_channel(&self) -> usize {
+        self.output_channels
+    }
+
+    /// Whether subwoofer alignment applies (discrete sub, separated stereo 2.1, or selected position has a sub).
+    pub fn has_sub(&self) -> bool {
+        self.has_discrete_sub()
+            || self.stereo_sub_mode() == StereoSubKind::Separated
+            || self.selected.and_then(|s| self.positions.get(s)).is_some_and(|p| !p.main().subs().is_empty())
+    }
+
+    /// True when moving only the subwoofer in separated 2.1 mode can reuse the cached mains-only
+    /// baseline at the main seat (verified acoustically above 500 Hz).
+    fn can_reuse_mains_baseline(&self) -> bool {
+        if self.stereo_sub_mode() != StereoSubKind::Separated
+            || self.pending_mains.is_some()
+            || self.sequence.is_some()
+            || self.positions.is_empty()
+        {
+            return false;
+        }
+        let Some(b) = &self.mains_baseline else { return false };
+        let Some((l, r)) = self.stereo_pair_channels() else { return false };
+        let vsub = self.virtual_sub_channel();
+        b.output_id == self.output_id()
+            && b.left_ch == l
+            && b.right_ch == r
+            && self.moved.len() == 1
+            && self.moved.contains(&vsub)
     }
 
     pub fn mic_points(&self) -> Vec<MicPoint> {
@@ -313,6 +435,8 @@ pub fn setup(ui: &AppWindow, demo_runs: Option<u32>) -> App {
         level_ok: false,
         moved: BTreeSet::new(),
         sequence: None,
+        pending_mains: None,
+        mains_baseline: None,
         paused: None,
         geometry: None,
         chain: None,
@@ -346,7 +470,7 @@ pub fn setup(ui: &AppWindow, demo_runs: Option<u32>) -> App {
         ui.set_tf_gd_line(s.tf_gd_line);
         ui.set_meter_weighting(s.meter_weighting.clamp(0, 2));
         ui.set_eq_plan_index(s.eq_plan.clamp(0, 2));
-        ui.set_crossover_index(s.crossover_index.clamp(0, 4));
+        ui.set_crossover_index(s.crossover_ui_index());
         ui.set_align_subs(s.align_subs);
         ui.set_mic_points_index(s.mic_points_index.clamp(0, 2));
         ui.set_mic_spacing_index(s.mic_spacing_index.clamp(0, 2));
@@ -586,7 +710,58 @@ fn connect(ui: &AppWindow, shared: &Shared) {
         let list = st.enabled_channels();
         st.settings.enabled_channels.insert(id, list);
         st.settings.save();
+        st.pending_mains = None;
         push_speakers(&ui, st);
+    });
+
+    on_shared!(on_stereo_sub_changed, |ui, shared, index: i32| {
+        let reanalyse = {
+            let mut st = shared.lock().unwrap();
+            let kind = StereoSubKind::from_index(index);
+            let id = st.output_id();
+            st.settings.stereo_sub.insert(id.clone(), kind);
+            st.settings.save();
+            if kind != StereoSubKind::Separated {
+                st.pending_mains = None;
+                st.mains_baseline = None;
+            }
+            // Switching between None and Combined updates non-separated takes from this output
+            // immediately so hints, system labels and linking re-derive without re-measuring.
+            let mut changed = false;
+            if matches!(kind, StereoSubKind::None | StereoSubKind::Combined) {
+                for p in &mut st.positions {
+                    for t in &mut p.takes {
+                        if t.data.provenance.output_id == id
+                            && t.data.stereo_sub != StereoSubKind::Separated
+                            && t.data.stereo_sub != kind
+                        {
+                            t.data.stereo_sub = kind;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            push_speakers(&ui, &st);
+            if changed {
+                st.version += 1;
+                st.touch();
+            }
+            changed
+        };
+        if reanalyse {
+            options_changed(&ui, shared);
+        }
+    });
+
+    on!(on_cancel_stereo_sub_pass, |ui, st| {
+        if st.pending_mains.take().is_some() {
+            if st.is_demo_stereo_sub() {
+                sph_audio::demo::set_shared_sub_muted(false);
+            }
+            resume_media(st);
+            push_speakers(&ui, st);
+            set_status(&ui, INFO, "Two-pass subwoofer measurement cancelled.");
+        }
     });
 
     on_shared!(on_role_changed, |ui, shared, channel: i32, role: i32| {
@@ -602,6 +777,8 @@ fn connect(ui: &AppWindow, shared: &Shared) {
                 st.roles.iter().enumerate().filter(|(c, r)| **r != defaults[*c]).map(|(c, r)| (c, *r)).collect();
             st.settings.roles.insert(id.clone(), overrides);
             st.settings.save();
+            st.pending_mains = None;
+            st.mains_baseline = None;
             // Earlier takes through this output had the wrong role too: fix them.
             let mut changed = false;
             for p in &mut st.positions {
@@ -747,7 +924,7 @@ fn connect(ui: &AppWindow, shared: &Shared) {
             let mut st = shared.lock().unwrap();
             let s = &mut st.settings;
             s.eq_plan = ui.get_eq_plan_index().clamp(0, 2);
-            s.crossover_index = ui.get_crossover_index().clamp(0, 4);
+            s.set_crossover_ui_index(ui.get_crossover_index());
             s.align_subs = ui.get_align_subs();
             s.mic_points_index = ui.get_mic_points_index().clamp(0, 2);
             s.mic_spacing_index = ui.get_mic_spacing_index().clamp(0, 2);
@@ -756,6 +933,24 @@ fn connect(ui: &AppWindow, shared: &Shared) {
             push_speakers(&ui, &st);
         }
         options_changed(&ui, shared);
+    });
+
+    on_shared!(on_select_crossover, |ui, shared, index: i32| {
+        let changed = {
+            let mut st = shared.lock().unwrap();
+            if st.busy {
+                return;
+            }
+            let prev = st.settings.crossover_ui_index();
+            st.settings.set_crossover_ui_index(index);
+            let next = st.settings.crossover_ui_index();
+            st.settings.save();
+            ui.set_crossover_index(next);
+            prev != next
+        };
+        if changed {
+            options_changed(&ui, shared);
+        }
     });
 
     on_shared!(on_temperature_edited, |ui, shared, text: SharedString| {
@@ -845,6 +1040,10 @@ fn connect(ui: &AppWindow, shared: &Shared) {
 
     on!(on_skip_points, |ui, st| {
         if st.sequence.take().is_some() {
+            st.pending_mains = None;
+            if st.is_demo_stereo_sub() {
+                sph_audio::demo::set_shared_sub_muted(false);
+            }
             resume_media(st);
             set_status(&ui, INFO, "Remaining mic points skipped. Put the mic back at the seat for the next position.");
             reset_demo_mic(st);
@@ -888,9 +1087,12 @@ fn connect(ui: &AppWindow, shared: &Shared) {
             let mut st = shared.lock().unwrap();
             let parse = |s: &SharedString| s.trim().replace(',', ".").parse::<f64>().ok();
             let (Some(w), Some(l), Some(h)) = (parse(&w), parse(&l), parse(&h)) else { return };
-            let dims = RoomDims { width: w, length: l, height: h };
+            let (cur_ceiling, cur_footprint) = view::current_geometry(&st)
+                .map_or((Ceiling::Flat, Footprint::Rectangle), |g| (g.room.ceiling, g.room.footprint));
+            let dims = RoomDims { width: w, length: l, height: h, ceiling: cur_ceiling, footprint: cur_footprint }
+                .normalized();
             if !dims.is_valid() {
-                set_status(&ui, WARN, "Room dimensions must be between 1.5 and 40 m.");
+                set_status(&ui, WARN, "Room width/length must be 1.5–40 m (low wall ≥ 0.5 m, high ≥ 1.5 m).");
                 return;
             }
             edit_geometry(&mut st, |g| {
@@ -904,20 +1106,226 @@ fn connect(ui: &AppWindow, shared: &Shared) {
         }
         view::maybe_compute_room(&ui, shared);
     });
+    on_shared!(on_room_ceiling_edited, |ui, shared, kind: i32, dir: i32, high_text: SharedString| {
+        {
+            let mut st = shared.lock().unwrap();
+            let cur = view::current_geometry(&st).map_or_else(|| default_geometry(&st).room, |g| g.room);
+            let parse = |s: &SharedString| s.trim().replace(',', ".").parse::<f64>().ok();
+            let cur_flat = matches!(cur.ceiling, Ceiling::Flat);
+            let fp = cur.footprint;
+            let dims = match kind {
+                0 => RoomDims::new(cur.width, cur.length, cur.mean_height().clamp(1.5, 40.0)).with_footprint(fp),
+                1 => {
+                    let wall = SlopeWall::from_index(dir.clamp(0, 3) as usize);
+                    if cur_flat {
+                        let lo = cur.height.min(2.0).clamp(0.5, 39.5);
+                        let hi = (cur.height + 0.8).clamp(lo.max(1.5) + 0.2, 40.0);
+                        RoomDims::slanted(cur.width, cur.length, lo, hi, wall).with_footprint(fp)
+                    } else {
+                        let Some(hi) = parse(&high_text) else { return };
+                        RoomDims::slanted(cur.width, cur.length, cur.height, hi, wall).with_footprint(fp).normalized()
+                    }
+                }
+                2 => {
+                    let ridge = RidgeAxis::from_index(dir.clamp(0, 1) as usize);
+                    if cur_flat {
+                        let lo = cur.height.min(2.0).clamp(0.5, 39.5);
+                        let hi = (cur.height + 0.8).clamp(lo.max(1.5) + 0.2, 40.0);
+                        RoomDims::gable(cur.width, cur.length, lo, hi, ridge).with_footprint(fp)
+                    } else {
+                        let Some(hi) = parse(&high_text) else { return };
+                        RoomDims::gable(cur.width, cur.length, cur.height, hi, ridge).with_footprint(fp).normalized()
+                    }
+                }
+                3 => {
+                    let half_min = 0.5 * cur.width.min(cur.length);
+                    let default_run = (0.25 * cur.width.min(cur.length)).clamp(0.35, half_min);
+                    if cur_flat {
+                        let lo = cur.height.min(1.5).clamp(0.5, 39.5);
+                        let hi = cur.height.max(lo + 0.8).clamp(1.5, 40.0);
+                        RoomDims::double_gable(cur.width, cur.length, lo, hi, default_run)
+                            .with_footprint(fp)
+                            .normalized()
+                    } else {
+                        let Some(hi) = parse(&high_text) else { return };
+                        let run = match cur.ceiling {
+                            Ceiling::DoubleGable { slope_run, .. } => slope_run,
+                            _ => default_run,
+                        };
+                        RoomDims::double_gable(cur.width, cur.length, cur.height, hi, run)
+                            .with_footprint(fp)
+                            .normalized()
+                    }
+                }
+                _ => return,
+            };
+            if !dims.is_valid() {
+                set_status(&ui, WARN, "Ceiling heights must be between 0.5 and 40 m (max ≥ 1.5 m).");
+                return;
+            }
+            edit_geometry(&mut st, |g| {
+                g.room = dims;
+                g.listener = dims.clamp(g.listener, 0.1);
+                for p in g.speakers.values_mut() {
+                    *p = dims.clamp(*p, 0.05);
+                }
+            });
+            view::push_room(&ui, &st);
+        }
+        view::maybe_compute_room(&ui, shared);
+    });
+    on_shared!(on_room_ceiling_angle_edited, |ui, shared, angle_text: SharedString| {
+        {
+            let mut st = shared.lock().unwrap();
+            let cur = view::current_geometry(&st).map_or_else(|| default_geometry(&st).room, |g| g.room);
+            let cleaned = angle_text.trim().replace(',', ".");
+            let cleaned = cleaned.trim_end_matches(|c: char| c == '°' || c.is_ascii_alphabetic() || c.is_whitespace());
+            let Some(deg) = cleaned.parse::<f64>().ok() else {
+                view::push_room(&ui, &st);
+                return;
+            };
+            let Some(dims) = cur.with_slope_angle_deg(deg, 40.0) else {
+                set_status(&ui, WARN, "Ceiling angle must be between 0° and 75°.");
+                view::push_room(&ui, &st);
+                return;
+            };
+            edit_geometry(&mut st, |g| {
+                g.room = dims;
+                g.listener = dims.clamp(g.listener, 0.1);
+                for p in g.speakers.values_mut() {
+                    *p = dims.clamp(*p, 0.05);
+                }
+            });
+            view::push_room(&ui, &st);
+        }
+        view::maybe_compute_room(&ui, shared);
+    });
+    on_shared!(on_room_ceiling_run_edited, |ui, shared, run_text: SharedString| {
+        {
+            let mut st = shared.lock().unwrap();
+            let cur = view::current_geometry(&st).map_or_else(|| default_geometry(&st).room, |g| g.room);
+            let Some(run) = run_text.trim().replace(',', ".").parse::<f64>().ok() else {
+                view::push_room(&ui, &st);
+                return;
+            };
+            let Some(dims) = cur.with_double_gable_run(run) else {
+                set_status(&ui, WARN, "Slope run must be positive and at most half the smaller room side.");
+                view::push_room(&ui, &st);
+                return;
+            };
+            edit_geometry(&mut st, |g| {
+                g.room = dims;
+                g.listener = dims.clamp(g.listener, 0.1);
+                for p in g.speakers.values_mut() {
+                    *p = dims.clamp(*p, 0.05);
+                }
+            });
+            view::push_room(&ui, &st);
+        }
+        view::maybe_compute_room(&ui, shared);
+    });
+    on_shared!(on_room_shape_edited, |ui,
+                                      shared,
+                                      kind: i32,
+                                      orient: i32,
+                                      cw_text: SharedString,
+                                      cl_text: SharedString| {
+        {
+            let mut st = shared.lock().unwrap();
+            let mut cur = view::current_geometry(&st).map_or_else(|| default_geometry(&st).room, |g| g.room);
+            let parse = |s: &SharedString| s.trim().replace(',', ".").parse::<f64>().ok();
+            let cur_kind = match cur.footprint {
+                Footprint::Rectangle => 0,
+                Footprint::LShape { .. } => 1,
+                Footprint::UShape { .. } => 2,
+            };
+            let dims = match kind {
+                0 => cur.with_footprint(Footprint::Rectangle),
+                1 => {
+                    let corner = CutoutCorner::from_index(orient.clamp(0, 3) as usize);
+                    let max_cw = (cur.width - MIN_WING_M).max(MIN_CUTOUT_M);
+                    let max_cl = (cur.length - MIN_WING_M).max(MIN_CUTOUT_M);
+                    let (cw, cl) = if cur_kind != 1 {
+                        (
+                            (cur.width * 0.42).clamp(MIN_CUTOUT_M, max_cw),
+                            (cur.length * 0.42).clamp(MIN_CUTOUT_M, max_cl),
+                        )
+                    } else {
+                        let (Some(cw), Some(cl)) = (parse(&cw_text), parse(&cl_text)) else {
+                            view::push_room(&ui, &st);
+                            return;
+                        };
+                        (cw, cl)
+                    };
+                    cur.with_footprint(Footprint::LShape { corner, cut_width: cw, cut_length: cl })
+                }
+                2 => {
+                    let side = SlopeWall::from_index(orient.clamp(0, 3) as usize);
+                    let fb = matches!(side, SlopeWall::Front | SlopeWall::Back);
+                    let min_along = 2.0 * MIN_WING_M + MIN_CUTOUT_M;
+                    if cur_kind != 2 {
+                        if fb && cur.width < min_along {
+                            cur.width = (min_along + 0.4).min(40.0);
+                        } else if !fb && cur.length < min_along {
+                            cur.length = (min_along + 0.4).min(40.0);
+                        }
+                    }
+                    let (along, perp) = if fb { (cur.width, cur.length) } else { (cur.length, cur.width) };
+                    let max_nw = (along - 2.0 * MIN_WING_M).max(MIN_CUTOUT_M);
+                    let max_nd = (perp - MIN_WING_M).max(MIN_CUTOUT_M);
+                    let cur_off = match cur.footprint {
+                        Footprint::UShape { notch_offset, .. } => notch_offset,
+                        _ => 0.0,
+                    };
+                    let (nw, nd, off) = if cur_kind != 2 {
+                        ((along * 0.36).clamp(MIN_CUTOUT_M, max_nw), (perp * 0.36).clamp(MIN_CUTOUT_M, max_nd), 0.0)
+                    } else {
+                        let (Some(nw), Some(nd)) = (parse(&cw_text), parse(&cl_text)) else {
+                            view::push_room(&ui, &st);
+                            return;
+                        };
+                        (nw, nd, cur_off)
+                    };
+                    cur.with_footprint(Footprint::UShape { side, notch_width: nw, notch_depth: nd, notch_offset: off })
+                }
+                _ => return,
+            }
+            .normalized();
+            if !dims.is_valid() {
+                set_status(&ui, WARN, "Cutout leaves a wing narrower than 0.8 m.");
+                view::push_room(&ui, &st);
+                return;
+            }
+            edit_geometry(&mut st, |g| {
+                g.room = dims;
+                g.listener = dims.clamp(g.listener, 0.1);
+                for p in g.speakers.values_mut() {
+                    *p = dims.clamp(*p, 0.05);
+                }
+            });
+            view::push_room(&ui, &st);
+        }
+        view::maybe_compute_room(&ui, shared);
+    });
+    on_shared!(on_room_show_ceiling_toggled, |ui, shared, show: bool| {
+        ui.set_room_show_ceiling(show);
+        let st = shared.lock().unwrap();
+        view::push_room(&ui, &st);
+    });
     on_shared!(on_room_clicked, |ui, shared, fx: f32, fy: f32| {
         {
             let mut st = shared.lock().unwrap();
             let place = st.room.place_index;
             let targets = view::place_targets(&st);
             edit_geometry(&mut st, |g| {
-                let p =
-                    g.room.clamp(Point3 { x: fx as f64 * g.room.width, y: fy as f64 * g.room.length, z: 1.0 }, 0.05);
+                let x = fx as f64 * g.room.width;
+                let y = fy as f64 * g.room.length;
                 match place {
-                    0 => g.listener = Point3 { z: 1.1, ..p },
+                    0 => g.listener = g.room.clamp(Point3 { x, y, z: 1.1 }, 0.05),
                     k => {
                         if let Some(&(ch, _)) = targets.get(k as usize - 1) {
                             let z = g.speakers.get(&ch).map_or(1.0, |q| q.z);
-                            g.speakers.insert(ch, Point3 { z, ..p });
+                            g.speakers.insert(ch, g.room.clamp(Point3 { x, y, z }, 0.05));
                         }
                     }
                 }
@@ -964,7 +1372,7 @@ fn edit_geometry(st: &mut State, f: impl Fn(&mut Geometry)) {
 
 /// A starting point for the room editor: a 4.5 × 6 × 2.6 m room, speakers at the front.
 pub fn default_geometry(st: &State) -> Geometry {
-    let room = RoomDims { width: 4.5, length: 6.0, height: 2.6 };
+    let room = RoomDims::new(4.5, 6.0, 2.6);
     let listener = Point3::new(2.25, 3.4, 1.1);
     let mut speakers = BTreeMap::new();
     for ch in st.enabled_channels() {
@@ -980,6 +1388,9 @@ pub fn default_geometry(st: &State) -> Geometry {
             Role::Other => Point3::new(2.25, 1.0, 1.0),
         };
         speakers.insert(ch, p);
+    }
+    if st.stereo_sub_mode() == StereoSubKind::Separated {
+        speakers.insert(st.virtual_sub_channel(), Point3::new(0.6, 0.5, 0.3));
     }
     Geometry { room, listener, speakers }
 }
@@ -1056,6 +1467,8 @@ fn output_changed(ui: &AppWindow, st: &mut State) {
     st.roles = sph_core::channels::roles_for(n, &overrides);
     st.reference = st.settings.reference.get(&id).copied().filter(|c| *c < n);
     st.moved.clear();
+    st.pending_mains = None;
+    st.mains_baseline = None;
     push_speakers(ui, st);
 }
 
@@ -1267,10 +1680,14 @@ pub fn push_speakers(ui: &AppWindow, st: &State) {
         .collect();
     ui.set_speakers(model(items));
     ui.set_has_sub(st.has_sub());
+    ui.set_has_discrete_sub(st.has_discrete_sub());
+    ui.set_can_stereo_sub(st.can_stereo_sub());
+    ui.set_stereo_sub_index(st.stereo_sub_mode().index());
     ui.set_noise_speaker(reference.map(|c| st.label(c)).unwrap_or_default().into());
 
     // Moved chips for the next position (only once there is something to compare with).
-    let moved: Vec<SpeakerItem> = if st.positions.is_empty() || st.sequence.is_some() {
+    let mut moved: Vec<SpeakerItem> = if st.positions.is_empty() || st.sequence.is_some() || st.pending_mains.is_some()
+    {
         Vec::new()
     } else {
         st.enabled_channels()
@@ -1284,6 +1701,16 @@ pub fn push_speakers(ui: &AppWindow, st: &State) {
             })
             .collect()
     };
+    if !moved.is_empty() && st.stereo_sub_mode().is_active() {
+        let vsub = st.virtual_sub_channel();
+        moved.push(SpeakerItem {
+            name: Role::Sub.short().into(),
+            checked: st.moved.contains(&vsub),
+            is_ref: false,
+            color: channel_color(vsub),
+            role_index: vsub as i32,
+        });
+    }
     ui.set_moved_chips(model(moved));
 
     let order = st.measure_order();
@@ -1292,34 +1719,106 @@ pub fn push_speakers(ui: &AppWindow, st: &State) {
     let names: Vec<String> = order.iter().map(|&c| st.role(c).short().to_string()).collect();
     let who = if names.len() <= 4 { names.join(", ") } else { format!("{} speakers", names.len()) };
     let points = st.settings.mic_points();
-    let (title, detail, prompt) = match &st.sequence {
-        Some(seq) => {
-            let p = seq.current().copied().unwrap_or(seq.points[0]);
-            let name = st.positions.get(seq.position).map_or("", |p| p.name.as_str());
-            (
-                format!("Measure point {} of {} · {name}", seq.next + 1, seq.points.len()),
-                format!("about {secs:.0} s · mic {}", p.label),
-                mic_prompt(&p, st.is_demo()),
-            )
-        }
-        None if order.is_empty() => {
-            (format!("Measure Position {}", st.next_position), "Tick at least one speaker".to_string(), String::new())
-        }
-        None => {
-            let area = if points > 1 { format!(" · then {} more mic points", points - 1) } else { String::new() };
-            (
+    let sep_mode = st.stereo_sub_mode() == StereoSubKind::Separated;
+    let demo_21 = st.is_demo_stereo_sub();
+    let mut stereo_prompt = String::new();
+    let (title, detail, prompt) = if let Some(pending) = &st.pending_mains {
+        let target_label = match pending.kind {
+            Kind::NewPosition => format!("Position {}", st.next_position),
+            Kind::Repeat { position, .. } => {
+                st.positions.get(position).map_or_else(|| "position".to_string(), |p| p.name.clone())
+            }
+            Kind::Point { position, point } => {
+                let name = st.positions.get(position).map_or("", |p| p.name.as_str());
+                format!("{name} · {}", point.label)
+            }
+        };
+        stereo_prompt = if demo_21 {
+            "Step 2 of 2: mains captured. (Demo: the simulated subwoofer switches back ON automatically.) Press Measure."
+                .to_string()
+        } else {
+            "Step 2 of 2: mains captured. Turn the subwoofer back ON (normal listening level) without moving the mic or speakers, then press Measure."
+                .to_string()
+        };
+        (format!("Step 2/2: Sub ON · {target_label}"), format!("about {secs:.0} s · {who} + sub"), String::new())
+    } else {
+        match &st.sequence {
+            Some(seq) => {
+                let p = seq.current().copied().unwrap_or(seq.points[0]);
+                let name = st.positions.get(seq.position).map_or("", |p| p.name.as_str());
+                let base_prompt = mic_prompt(&p, st.is_demo());
+                let seq_sep = st
+                    .positions
+                    .get(seq.position)
+                    .is_some_and(|pos| pos.main().data.stereo_sub == StereoSubKind::Separated);
+                if seq_sep {
+                    stereo_prompt = if demo_21 {
+                        format!("{base_prompt} Step 1 of 2 (Sub OFF): simulated sub mutes automatically.")
+                    } else {
+                        format!(
+                            "{base_prompt} Step 1 of 2: turn the subwoofer's volume all the way down (or power it off — keep mains playing)."
+                        )
+                    };
+                    (
+                        format!("Point {}/{} (Step 1/2: Sub OFF) · {name}", seq.next + 1, seq.points.len()),
+                        format!("about {secs:.0} s · mic {}", p.label),
+                        String::new(),
+                    )
+                } else {
+                    (
+                        format!("Measure point {} of {} · {name}", seq.next + 1, seq.points.len()),
+                        format!("about {secs:.0} s · mic {}", p.label),
+                        base_prompt,
+                    )
+                }
+            }
+            None if order.is_empty() => (
                 format!("Measure Position {}", st.next_position),
-                format!("about {secs:.0} s · {who}{area}"),
+                "Tick at least one speaker".to_string(),
                 String::new(),
-            )
+            ),
+            None if sep_mode && st.can_reuse_mains_baseline() => {
+                stereo_prompt = "Sub-crawl shortcut: only Sub is marked as moved, so the mains-only pass will be reused automatically (keep the subwoofer ON)."
+                    .to_string();
+                (
+                    format!("Measure Position {}", st.next_position),
+                    format!("about {secs:.0} s · {who} (reusing mains pass)"),
+                    String::new(),
+                )
+            }
+            None if sep_mode => {
+                stereo_prompt = if demo_21 {
+                    "Step 1 of 2 (Sub OFF): measures mains alone, then Step 2 measures with the subwoofer on. (Demo: simulated sub mutes automatically for Step 1.)"
+                        .to_string()
+                } else {
+                    "Step 1 of 2: turn the subwoofer's volume all the way down (or power it off — keep mains playing, don't change crossover settings), then press Measure."
+                        .to_string()
+                };
+                let area = if points > 1 { format!(" · then {} more mic points", points - 1) } else { String::new() };
+                (
+                    format!("Measure Position {} (Step 1/2: Sub OFF)", st.next_position),
+                    format!("about {secs:.0} s · {who} mains only{area}"),
+                    String::new(),
+                )
+            }
+            None => {
+                let area = if points > 1 { format!(" · then {} more mic points", points - 1) } else { String::new() };
+                (
+                    format!("Measure Position {}", st.next_position),
+                    format!("about {secs:.0} s · {who}{area}"),
+                    String::new(),
+                )
+            }
         }
     };
     ui.set_measure_title(title.into());
     ui.set_measure_detail(detail.into());
     ui.set_sequence_active(st.sequence.is_some());
     ui.set_sequence_prompt(prompt.into());
+    ui.set_stereo_sub_pending(st.pending_mains.is_some());
+    ui.set_stereo_sub_prompt(stereo_prompt.into());
     let repeat = st.selected.and_then(|s| st.positions.get(s));
-    ui.set_can_repeat(repeat.is_some() && st.sequence.is_none());
+    ui.set_can_repeat(repeat.is_some() && st.sequence.is_none() && st.pending_mains.is_none());
     ui.set_repeat_label(repeat.map_or(String::new(), |p| format!("Repeat {}", p.name)).into());
 }
 
@@ -1593,83 +2092,197 @@ fn analysis_error_text(e: &AnalysisError, label: impl Fn(usize) -> String) -> St
 /// Measure: the next mic point of a running sequence, a repeat of the selected position
 /// (`repeat`), or a new position.
 fn start_measure(ui: &AppWindow, shared: &Shared, repeat: bool) {
-    let (job, plan, kind, template, cal, opts) = {
+    let (job, plan, kind, template, run_mode, cal, opts) = {
         let mut st = shared.lock().unwrap();
         if st.noise_playing || st.reanalysing {
             return;
         }
-        let kind = match (&st.sequence, repeat) {
-            (Some(seq), _) => match seq.current() {
-                Some(p) => Kind::Point { position: seq.position, point: *p },
-                None => {
-                    st.sequence = None;
-                    Kind::NewPosition
-                }
-            },
-            (None, true) => match st.selected.filter(|s| *s < st.positions.len()) {
-                Some(s) => Kind::Repeat { position: s, point: st.positions[s].main().data.point },
-                None => return,
-            },
-            (None, false) => Kind::NewPosition,
-        };
-        // A repeat or another point re-measures exactly the speakers of that position.
-        let template = match kind {
-            Kind::Repeat { position, .. } | Kind::Point { position, .. } => {
-                Some(st.positions[position].main().data.clone())
-            }
-            Kind::NewPosition => None,
-        };
-        let Some(mut job) = prepare_job(ui, &mut st) else { return };
-        if let Some(t) = &template {
-            let order: Vec<usize> = t.measurement.speakers.iter().map(|s| s.channel).collect();
-            if order.iter().any(|c| *c >= job.channel_count) {
-                finish_job(ui, &mut st);
-                set_status(ui, ERROR, "That position used channels this output device does not have.");
+        // If Pass 1 (Sub OFF) of a two-pass stereo 2.1 measurement is already captured, this
+        // Measure click always completes Pass 2 (Sub ON) for that exact pass.
+        if let Some(pending) = st.pending_mains.as_ref() {
+            if pending.output_id != st.output_id() {
+                st.pending_mains = None;
+                push_speakers(ui, &st);
+                set_status(ui, WARN, "Output device changed since Step 1; start Step 1/2 again.");
                 return;
             }
-            job.speakers = order;
-        }
-        // The demo room follows what the user says.
-        if st.is_demo() {
-            match kind {
-                Kind::NewPosition => {
-                    let mut moved: Vec<usize> = st.moved.iter().copied().collect();
-                    if moved.is_empty() && st.autorun > 0 && !st.positions.is_empty() {
-                        // `--demo`: move one speaker per run, in turn.
-                        let en = st.enabled_channels();
-                        moved = vec![en[st.positions.len() % en.len()]];
-                        st.moved = moved.iter().copied().collect();
-                    }
-                    if !st.positions.is_empty() {
-                        sph_audio::demo::move_speakers(&moved);
-                    }
-                    sph_audio::demo::set_mic_offset(0.0, 0.0);
-                }
-                Kind::Repeat { point, .. } => {
-                    let p = mic_pattern(5, st.settings.mic_spacing_m());
-                    let p = p.get(point).copied().unwrap_or(p[0]);
-                    sph_audio::demo::set_mic_offset(p.dx_m, p.dy_m);
-                }
-                Kind::Point { point, .. } => sph_audio::demo::set_mic_offset(point.dx_m, point.dy_m),
+            let kind = pending.kind;
+            let template = pending.template.clone();
+            let left_ch = pending.left_ch;
+            let right_ch = pending.right_ch;
+            let sub_ch = pending.sub_ch;
+            let mains_measurement = pending.mains_measurement.clone();
+            let mains_notes = pending.mains_notes.clone();
+            let ref_distance_m = pending.ref_distance_m;
+            let moved = pending.moved.clone();
+            let geometry_demo = pending.geometry_demo.clone();
+            let Some(mut job) = prepare_job(ui, &mut st) else { return };
+            job.speakers = mains_measurement.speakers.iter().map(|s| s.channel).collect();
+            if st.is_demo_stereo_sub() {
+                sph_audio::demo::set_shared_sub_muted(false);
             }
-        }
-        let settings = PlanSettings { level_dbfs: st.settings.level_dbfs, ..Default::default() };
-        match MeasurementPlan::new(job.sample_rate, &job.speakers, &settings) {
-            Ok(plan) => (job, plan, kind, template, st.calibration.clone(), st.options()),
-            Err(e) => {
-                finish_job(ui, &mut st);
-                set_status(ui, ERROR, e.to_string());
-                return;
+            let settings = PlanSettings { level_dbfs: st.settings.level_dbfs, ..Default::default() };
+            match MeasurementPlan::new(job.sample_rate, &job.speakers, &settings) {
+                Ok(plan) => (
+                    job,
+                    plan,
+                    kind,
+                    template,
+                    StereoRunMode::SeparatePass2 {
+                        mains_measurement: Box::new(mains_measurement),
+                        mains_notes,
+                        left_ch,
+                        right_ch,
+                        sub_ch,
+                        reused_baseline: false,
+                        ref_distance_m,
+                        moved,
+                        geometry_demo: geometry_demo.map(Box::new),
+                    },
+                    st.calibration.clone(),
+                    st.options(),
+                ),
+                Err(e) => {
+                    finish_job(ui, &mut st);
+                    set_status(ui, ERROR, e.to_string());
+                    return;
+                }
+            }
+        } else {
+            let kind = match (&st.sequence, repeat) {
+                (Some(seq), _) => match seq.current() {
+                    Some(p) => Kind::Point { position: seq.position, point: *p },
+                    None => {
+                        st.sequence = None;
+                        Kind::NewPosition
+                    }
+                },
+                (None, true) => match st.selected.filter(|s| *s < st.positions.len()) {
+                    Some(s) => Kind::Repeat { position: s, point: st.positions[s].main().data.point },
+                    None => return,
+                },
+                (None, false) => Kind::NewPosition,
+            };
+            // A repeat or another point re-measures exactly the speakers of that position.
+            let template = match kind {
+                Kind::Repeat { position, .. } | Kind::Point { position, .. } => {
+                    Some(st.positions[position].main().data.clone())
+                }
+                Kind::NewPosition => None,
+            };
+            let reuse_baseline = matches!(kind, Kind::NewPosition) && st.can_reuse_mains_baseline();
+            let stereo_mode = match &template {
+                Some(t) => t.stereo_sub,
+                None => st.stereo_sub_mode(),
+            };
+            let stereo_pair = match &template {
+                Some(t) if t.stereo_sub == StereoSubKind::Separated => {
+                    let l = t.roles.iter().position(|r| *r == Role::Left);
+                    let r = t.roles.iter().position(|r| *r == Role::Right);
+                    l.zip(r)
+                }
+                _ => st.stereo_pair_channels(),
+            };
+            let Some(mut job) = prepare_job(ui, &mut st) else { return };
+            if let Some(t) = &template {
+                let order: Vec<usize> = t
+                    .measurement
+                    .speakers
+                    .iter()
+                    .map(|s| s.channel)
+                    .filter(|&c| !(t.stereo_sub == StereoSubKind::Separated && t.roles.get(c) == Some(&Role::Sub)))
+                    .collect();
+                if order.is_empty() || order.iter().any(|c| *c >= job.channel_count) {
+                    finish_job(ui, &mut st);
+                    set_status(ui, ERROR, "That position used channels this output device does not have.");
+                    return;
+                }
+                job.speakers = order;
+            }
+            // The demo room follows what the user says.
+            if st.is_demo() {
+                match kind {
+                    Kind::NewPosition => {
+                        let mut moved: Vec<usize> = st.moved.iter().copied().collect();
+                        if moved.is_empty() && st.autorun > 0 && !st.positions.is_empty() {
+                            // `--demo`: move one speaker per run, in turn.
+                            let en = st.enabled_channels();
+                            moved = vec![en[st.positions.len() % en.len()]];
+                            st.moved = moved.iter().copied().collect();
+                        }
+                        if !st.positions.is_empty() {
+                            sph_audio::demo::move_speakers(&moved);
+                        }
+                        sph_audio::demo::set_mic_offset(0.0, 0.0);
+                    }
+                    Kind::Repeat { point, .. } => {
+                        let p = mic_pattern(5, st.settings.mic_spacing_m());
+                        let p = p.get(point).copied().unwrap_or(p[0]);
+                        sph_audio::demo::set_mic_offset(p.dx_m, p.dy_m);
+                    }
+                    Kind::Point { point, .. } => sph_audio::demo::set_mic_offset(point.dx_m, point.dy_m),
+                }
+            }
+            let run_mode = if stereo_mode == StereoSubKind::Separated {
+                let Some((left_ch, right_ch)) = stereo_pair else {
+                    finish_job(ui, &mut st);
+                    set_status(ui, ERROR, "Separate stereo 2.1 requires both Left and Right speakers enabled.");
+                    return;
+                };
+                let sub_ch = job.channel_count;
+                if reuse_baseline {
+                    let b = st.mains_baseline.as_ref().expect("checked above");
+                    if st.is_demo_stereo_sub() {
+                        sph_audio::demo::set_shared_sub_muted(false);
+                    }
+                    StereoRunMode::SeparatePass2 {
+                        mains_measurement: Box::new(b.measurement.clone()),
+                        mains_notes: Vec::new(),
+                        left_ch,
+                        right_ch,
+                        sub_ch,
+                        reused_baseline: true,
+                        ref_distance_m: parse_ref_distance(&st.settings.ref_distance),
+                        moved: (!st.positions.is_empty() && !st.moved.is_empty())
+                            .then(|| st.moved.iter().copied().collect()),
+                        geometry_demo: None,
+                    }
+                } else {
+                    if st.is_demo_stereo_sub() {
+                        sph_audio::demo::set_shared_sub_muted(true);
+                    }
+                    StereoRunMode::SeparatePass1 { left_ch, right_ch, sub_ch }
+                }
+            } else {
+                if st.is_demo_stereo_sub() {
+                    sph_audio::demo::set_shared_sub_muted(false);
+                }
+                StereoRunMode::Normal { stereo_sub: stereo_mode }
+            };
+            let settings = PlanSettings { level_dbfs: st.settings.level_dbfs, ..Default::default() };
+            match MeasurementPlan::new(job.sample_rate, &job.speakers, &settings) {
+                Ok(plan) => (job, plan, kind, template, run_mode, st.calibration.clone(), st.options()),
+                Err(e) => {
+                    if st.is_demo_stereo_sub() {
+                        sph_audio::demo::set_shared_sub_muted(false);
+                    }
+                    finish_job(ui, &mut st);
+                    set_status(ui, ERROR, e.to_string());
+                    return;
+                }
             }
         }
     };
     ui.set_measuring(true);
-    let what = match kind {
-        Kind::NewPosition => {
+    let what = match (&run_mode, kind) {
+        (StereoRunMode::SeparatePass1 { .. }, _) => "Step 1/2 (mains only, sub off)".to_string(),
+        (StereoRunMode::SeparatePass2 { reused_baseline: false, .. }, _) => "Step 2/2 (mains + subwoofer)".to_string(),
+        (StereoRunMode::SeparatePass2 { reused_baseline: true, .. }, _) => "subwoofer move (mains + sub)".to_string(),
+        (_, Kind::NewPosition) => {
             format!("{} speaker{}", job.speakers.len(), if job.speakers.len() == 1 { "" } else { "s" })
         }
-        Kind::Repeat { .. } => "the same position again".to_string(),
-        Kind::Point { point, .. } => format!("mic point {}", point.label),
+        (_, Kind::Repeat { .. }) => "the same position again".to_string(),
+        (_, Kind::Point { point, .. }) => format!("mic point {}", point.label),
     };
     set_status(ui, INFO, format!("Measuring {what}… keep the room quiet (about {:.0} s).", plan.duration_s() + 2.0));
     let weak = ui.as_weak();
@@ -1685,7 +2298,8 @@ fn start_measure(ui: &AppWindow, shared: &Shared, repeat: bool) {
         let program = Arc::new(plan.program());
         let mut progress = progress_reporter(weak.clone());
         let options = RunOptions { meter: Some(job.meter.clone()), demo_realtime: false };
-        let geometry_demo = sph_audio::is_demo_id(&job.output_id).then(sph_audio::demo::geometry);
+        let geometry_demo =
+            sph_audio::is_demo_id(&job.output_id).then(|| sph_audio::demo::geometry_for(&job.output_id));
         let result: Result<(Measurement, Vec<String>), (i32, String)> = sph_audio::play_and_record_with(
             &job.input_id,
             &job.output_id,
@@ -1709,8 +2323,9 @@ fn start_measure(ui: &AppWindow, shared: &Shared, repeat: bool) {
                 .map(|m| (m, notes))
                 .map_err(|e| (ERROR, analysis_error_text(&e, |c| sph_core::channels::channel_label(c, n))))
         });
-        // Build the take here, off the UI thread (reports and single-take scores take a moment).
-        let built = result;
+        if job.output_id == sph_audio::DEMO_STEREO_SUB_ID {
+            sph_audio::demo::set_shared_sub_muted(false);
+        }
         let _ = weak.upgrade_in_event_loop(move |ui| {
             let mut guard = shared.lock().unwrap();
             let st: &mut State = &mut guard;
@@ -1721,8 +2336,161 @@ fn start_measure(ui: &AppWindow, shared: &Shared, repeat: bool) {
                     None => st.paused = Some(p),
                 }
             }
-            match built {
-                Ok((measurement, notes)) => {
+            match (result, run_mode) {
+                (Ok((measurement, notes)), StereoRunMode::SeparatePass1 { left_ch, right_ch, sub_ch }) => {
+                    let ref_distance_m = match kind {
+                        Kind::NewPosition => parse_ref_distance(&st.settings.ref_distance),
+                        _ => template.as_ref().and_then(|t| t.ref_distance_m),
+                    };
+                    let moved = match kind {
+                        Kind::NewPosition if !st.positions.is_empty() && !st.moved.is_empty() => {
+                            Some(st.moved.iter().copied().collect())
+                        }
+                        _ => None,
+                    };
+                    st.pending_mains = Some(PendingMainsPass {
+                        kind,
+                        template,
+                        output_id: job.output_id.clone(),
+                        left_ch,
+                        right_ch,
+                        sub_ch,
+                        mains_measurement: measurement,
+                        mains_notes: notes,
+                        ref_distance_m,
+                        moved,
+                        geometry_demo,
+                    });
+                    push_speakers(&ui, st);
+                    let msg = if st.is_demo_stereo_sub() {
+                        "Step 1/2 complete (mains captured). Press Measure for Step 2/2 (subwoofer ON)."
+                    } else {
+                        "Step 1/2 complete (mains captured). Now turn the subwoofer back ON without moving the mic or speakers, and press Measure."
+                    };
+                    set_status(&ui, OK, msg);
+                    let again = std::mem::take(&mut st.reanalyse_again);
+                    drop(guard);
+                    if again {
+                        options_changed(&ui, &shared);
+                    }
+                }
+                (
+                    Ok((full_measurement, mut notes)),
+                    StereoRunMode::SeparatePass2 {
+                        mains_measurement,
+                        mut mains_notes,
+                        left_ch,
+                        right_ch,
+                        sub_ch,
+                        reused_baseline,
+                        ref_distance_m,
+                        moved,
+                        geometry_demo: prev_geo_demo,
+                    },
+                ) => match extract_stereo_sub(&mains_measurement, &full_measurement, left_ch, right_ch, sub_ch) {
+                    Ok(sep) => {
+                        st.pending_mains = None;
+                        let point = match kind {
+                            Kind::NewPosition => 0,
+                            Kind::Repeat { point, .. } => point,
+                            Kind::Point { point, .. } => point.index,
+                        };
+                        if point == 0 {
+                            st.mains_baseline = Some(MainsBaseline {
+                                output_id: job.output_id.clone(),
+                                left_ch,
+                                right_ch,
+                                measurement: *mains_measurement,
+                            });
+                        }
+                        let mut roles = template.as_ref().map_or_else(|| st.roles.clone(), |t| t.roles.clone());
+                        if roles.len() <= sub_ch {
+                            roles.resize(sub_ch + 1, Role::Other);
+                        }
+                        roles[sub_ch] = Role::Sub;
+                        mains_notes.append(&mut notes);
+                        mains_notes.extend(sep.warnings);
+                        let data = TakeData {
+                            kind: match kind {
+                                Kind::NewPosition => TakeKind::New,
+                                Kind::Repeat { .. } => TakeKind::Repeat,
+                                Kind::Point { .. } => TakeKind::Point,
+                            },
+                            point,
+                            channel_count: roles.len(),
+                            roles,
+                            moved,
+                            ref_distance_m,
+                            geometry: geometry_demo.or_else(|| prev_geo_demo.map(|g| *g)).or_else(|| match kind {
+                                Kind::NewPosition => st.geometry.clone(),
+                                _ => template.as_ref().and_then(|t| t.geometry.clone()),
+                            }),
+                            stereo_sub: StereoSubKind::Separated,
+                            stereo_sub_crossover_hz: Some(sep.estimated_crossover_hz),
+                            provenance: Provenance {
+                                unix_time: Provenance::now(),
+                                app_version: env!("CARGO_PKG_VERSION").to_string(),
+                                input_id: job.input_id.clone(),
+                                input_name: job.input_name.clone(),
+                                output_id: job.output_id.clone(),
+                                output_name: job.output_name.clone(),
+                                level_dbfs: st.settings.level_dbfs,
+                                calibration: cal.as_ref().map(|c| (c.fingerprint(), c.summary())),
+                                temperature_c: st.settings.temperature_c(),
+                            },
+                            measurement: sep.measurement,
+                        };
+                        let mut take = Take::new(data, cal.as_ref(), &opts);
+                        take.report.warnings.extend(mains_notes);
+                        if st.is_demo() {
+                            st.geometry = take.data.geometry.clone();
+                        }
+                        add_take(&ui, st, kind, take, cal.as_ref(), &opts);
+                        let again = std::mem::take(&mut st.reanalyse_again);
+                        drop(guard);
+                        if again {
+                            options_changed(&ui, &shared);
+                        }
+                        view::maybe_compute_room(&ui, &shared);
+                    }
+                    Err(e) => {
+                        match &e {
+                            SeparateSubError::MainsChanged { .. } => {
+                                if reused_baseline {
+                                    st.mains_baseline = None;
+                                    set_status(
+                                        &ui,
+                                        WARN,
+                                        format!(
+                                            "{e} Cleared the cached mains baseline — turn the subwoofer OFF for a fresh Step 1/2 measurement."
+                                        ),
+                                    );
+                                } else {
+                                    st.pending_mains = None;
+                                    set_status(&ui, ERROR, format!("{e} Start Step 1/2 again with the subwoofer off."));
+                                }
+                            }
+                            SeparateSubError::NoSubDetected => {
+                                // Keep pending Step 1 (or baseline) so the user can simply switch the sub on and retry.
+                                set_status(&ui, WARN, e.to_string());
+                            }
+                            _ => {
+                                st.pending_mains = None;
+                                set_status(&ui, ERROR, e.to_string());
+                            }
+                        }
+                        if st.sequence.is_none() && st.pending_mains.is_none() {
+                            resume_media(st);
+                        }
+                        push_speakers(&ui, st);
+                        let again = std::mem::take(&mut st.reanalyse_again);
+                        drop(guard);
+                        if again {
+                            options_changed(&ui, &shared);
+                        }
+                    }
+                },
+                (Ok((measurement, notes)), StereoRunMode::Normal { stereo_sub }) => {
                     let data = TakeData {
                         kind: match kind {
                             Kind::NewPosition => TakeKind::New,
@@ -1743,20 +2511,15 @@ fn start_measure(ui: &AppWindow, shared: &Shared, repeat: bool) {
                             _ => None,
                         },
                         ref_distance_m: match kind {
-                            Kind::NewPosition => st
-                                .settings
-                                .ref_distance
-                                .trim()
-                                .replace(',', ".")
-                                .parse::<f64>()
-                                .ok()
-                                .filter(|d| *d > 0.1 && *d < 100.0),
+                            Kind::NewPosition => parse_ref_distance(&st.settings.ref_distance),
                             _ => template.as_ref().and_then(|t| t.ref_distance_m),
                         },
                         geometry: geometry_demo.or_else(|| match kind {
                             Kind::NewPosition => st.geometry.clone(),
                             _ => template.as_ref().and_then(|t| t.geometry.clone()),
                         }),
+                        stereo_sub,
+                        stereo_sub_crossover_hz: None,
                         provenance: Provenance {
                             unix_time: Provenance::now(),
                             app_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -1793,12 +2556,13 @@ fn start_measure(ui: &AppWindow, shared: &Shared, repeat: bool) {
                     }
                     view::maybe_compute_room(&ui, &shared);
                 }
-                Err((kind, msg)) => {
+                (Err((kind, msg)), _) => {
                     st.autorun = 0;
-                    if st.sequence.is_none() {
+                    if st.sequence.is_none() && st.pending_mains.is_none() {
                         resume_media(st);
                     }
                     set_status(&ui, kind, msg);
+                    push_speakers(&ui, st);
                     let again = std::mem::take(&mut st.reanalyse_again);
                     drop(guard);
                     if again {
@@ -1808,6 +2572,10 @@ fn start_measure(ui: &AppWindow, shared: &Shared, repeat: bool) {
             }
         });
     });
+}
+
+fn parse_ref_distance(text: &str) -> Option<f64> {
+    text.trim().replace(',', ".").parse::<f64>().ok().filter(|d| *d > 0.1 && *d < 100.0)
 }
 
 /// Put a fresh take where it belongs, link it, re-rank and tell the user what happened.
@@ -1879,6 +2647,9 @@ fn toggle_level_check(ui: &AppWindow, shared: &Shared) {
             return;
         }
         let Some(job) = prepare_job(ui, &mut st) else { return };
+        if st.is_demo_stereo_sub() {
+            sph_audio::demo::set_shared_sub_muted(false);
+        }
         st.noise_playing = true;
         st.meter_ui.noise_peak = 0.0;
         st.meter_ui.clip = false;
@@ -2045,6 +2816,8 @@ fn install_session(ui: &AppWindow, shared: &Shared, file: SessionFile, path: Opt
         ui.set_reanalysing(true);
         st.positions.clear();
         st.sequence = None;
+        st.pending_mains = None;
+        st.mains_baseline = None;
         st.selected = None;
         st.room = RoomUi::default();
         st.session_path = path.clone();
@@ -2109,6 +2882,8 @@ fn new_session(ui: &AppWindow, shared: &Shared) {
     st.selected = None;
     st.focus = None;
     st.sequence = None;
+    st.pending_mains = None;
+    st.mains_baseline = None;
     st.moved.clear();
     st.next_position = 1;
     st.session_path = None;

@@ -46,7 +46,7 @@ One measurement is one continuous play+record session:
    offset`, where the reference offset is the mean of the two reference arrivals. Delays
    are therefore relative to the reference speaker; enter the reference's tape-measured
    distance to get absolute distances.
-7. **Responses.** Each IR is windowed (−10 ms … +500 ms, giving ~2 Hz resolution for
+7. **Responses.** Each IR is windowed (−30 ms … +500 ms, giving ~2 Hz resolution for
    room modes), FFT'd, calibration-corrected and fractional-octave smoothed.
 
 Accuracy (simulated, see `crates/sph-core/tests/end_to_end.rs`): relative delay error
@@ -93,6 +93,27 @@ reward for coherent summation (coherent vs power sum around the crossover), plus
 penalty on large delays (equivalent solutions one period apart). The sub's overall level is
 then trimmed so its in-band level matches the target relative to the mains. Results are
 reported in receiver terms: a delay of +d ms corresponds to entering a distance d · c shorter.
+
+**Stereo-fed 2.1 subwoofers (`stereo_sub.rs`).** When a subwoofer is fed automatically from a
+2-channel stereo output (line-in or speaker-level pass-through, 2.1 integrated amp, or stereo
+bass management) with no separate subwoofer output channel, sweeping Left and Right captures
+$M_L = H_L + \alpha_L H_{\text{sub}}$ and $M_R = H_R + \alpha_R H_{\text{sub}}$. By linear
+superposition their coherent sum $M_L + M_R = H_L + H_R + (\alpha_L + \alpha_R) H_{\text{sub}}$
+still equals the true mono-bass response heard at the seat. SweepSpot supports two modes
+(plus automatic common-mode detection in 25–46 Hz vs 160–400 Hz when left off):
+
+- *Combined (1 pass)*: keeps single-sweep speed while attributing sub-band peaks/dips to the
+  shared subwoofer, raising the take-linking anchor band to 250 Hz–10 kHz so sub moves do not
+  trigger false mic-movement warnings, and allowing the subwoofer to be marked as moved.
+- *Separate (2 passes)*: Pass 1 sweeps the mains with the subwoofer muted/turned down
+  ($H_L, H_R$), and Pass 2 sweeps with the subwoofer on ($M_L, M_R$). High-frequency
+  cross-correlation (500 Hz–8 kHz, unaffected by the sub) locks both passes to sub-sample
+  precision and verifies that the microphone, mains and volume did not change; complex
+  subtraction $(M_L - H_L) + (M_R - H_R)$ (zero-phase band-limited below 320 Hz) recovers the
+  exact effective subwoofer impulse response as a virtual `Role::Sub` channel, unlocking
+  separate curves, phase/polarity/level alignment (reported as phase-dial degrees, physical
+  move distance, polarity switch and sub volume) and the room bass map. Subsequent sub-only
+  moves can reuse the cached mains-only pass in one sweep after passing the same HF check.
 
 **Bass smoothness** is the RMS deviation from a smooth trend over the bass band (1/6 octave).
 With an EQ plan, the trend is a robust fit that excludes points more than 2 dB above it, so

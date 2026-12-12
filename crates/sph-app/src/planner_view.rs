@@ -6,8 +6,8 @@
 mod render;
 
 use crate::{
-    AppWindow, Planner, PlannerBand, PlannerGuide, PlannerItem, PlannerMarker, PlannerMode, PlannerPanel,
-    PlannerReflection, PlannerScore, PlannerTip,
+    AppWindow, Planner, PlannerBand, PlannerCeilingContour, PlannerGuide, PlannerItem, PlannerMarker, PlannerMode,
+    PlannerPanel, PlannerReflection, PlannerScore, PlannerTip,
 };
 use render::{
     clarity_db, color_rgb, empty_image, render_heatmap, render_wave_frame, sample_heatmap_at_m, RampInfo,
@@ -22,7 +22,9 @@ use sph_core::planner::{
     Liveliness, MapKind, MapMask, ObjectKind, OptimizeWhat, Panel, PlannedSpeaker, RoomObject, SpeakerKind, TipKind,
     Wall, PANEL_WIDTH_M,
 };
-use sph_core::room::{Point3, RoomDims};
+use sph_core::room::{
+    Ceiling, CutoutCorner, Footprint, Point3, RidgeAxis, RoomDims, SlopeWall, MIN_CUTOUT_M, MIN_WING_M,
+};
 use sph_core::score::EqPlan;
 use sph_core::units;
 use std::cell::RefCell;
@@ -108,6 +110,7 @@ pub struct SavedPlanner {
     pub map_freq: f64,
     pub mirror_lock: bool,
     pub show_reflections: bool,
+    pub show_ceiling: bool,
     pub area_index: i32,
     pub eq_index: i32,
     pub show_intro: bool,
@@ -131,6 +134,7 @@ impl Default for SavedPlanner {
             map_freq: 45.0,
             mirror_lock: true,
             show_reflections: true,
+            show_ceiling: true,
             show_intro: true,
             map_modes_version: 1,
         }
@@ -158,7 +162,47 @@ impl SavedPlanner {
         }
         self.layout.room.width = self.layout.room.width.clamp(1.5, 15.0);
         self.layout.room.length = self.layout.room.length.clamp(1.5, 15.0);
-        self.layout.room.height = self.layout.room.height.clamp(1.5, 10.0);
+        let fp = self.layout.room.footprint;
+        match self.layout.room.ceiling {
+            Ceiling::Flat => {
+                self.layout.room.height = self.layout.room.height.clamp(1.5, 40.0);
+                self.layout.room = self.layout.room.normalized();
+            }
+            Ceiling::Slanted { high_wall, high_height } => {
+                self.layout.room = RoomDims::slanted(
+                    self.layout.room.width,
+                    self.layout.room.length,
+                    self.layout.room.height.clamp(0.5, 40.0),
+                    high_height.clamp(1.5, 40.0),
+                    high_wall,
+                )
+                .with_footprint(fp)
+                .normalized();
+            }
+            Ceiling::Gable { ridge, peak_height } => {
+                self.layout.room = RoomDims::gable(
+                    self.layout.room.width,
+                    self.layout.room.length,
+                    self.layout.room.height.clamp(0.5, 40.0),
+                    peak_height.clamp(1.5, 40.0),
+                    ridge,
+                )
+                .with_footprint(fp)
+                .normalized();
+            }
+            Ceiling::DoubleGable { flat_height, slope_run } => {
+                let max_run = 0.5 * self.layout.room.width.min(self.layout.room.length);
+                self.layout.room = RoomDims::double_gable(
+                    self.layout.room.width,
+                    self.layout.room.length,
+                    self.layout.room.height.clamp(0.5, 40.0),
+                    flat_height.clamp(1.5, 40.0),
+                    slope_run.clamp(0.05, max_run),
+                )
+                .with_footprint(fp)
+                .normalized();
+            }
+        }
         if !self.layout.seat.x.is_finite() || !self.layout.seat.y.is_finite() || !self.layout.seat.z.is_finite() {
             self.layout.seat = Point3::new(self.layout.room.width * 0.5, self.layout.room.length * 0.62, 1.1);
         }
@@ -246,7 +290,7 @@ fn liveliness_index(rt60_s: f64) -> i32 {
 }
 
 fn living_room_dims() -> RoomDims {
-    RoomDims { width: 4.5, length: 6.0, height: 2.6 }
+    RoomDims::new(4.5, 6.0, 2.6)
 }
 
 fn default_layout() -> Layout {
@@ -439,11 +483,502 @@ fn parse_len(text: &str, current: f64, min: f64, max: f64) -> Option<f64> {
 }
 
 fn parse_room_dims(w: &str, l: &str, h: &str, current: RoomDims) -> Option<RoomDims> {
-    Some(RoomDims {
+    let min_h = if matches!(current.ceiling, Ceiling::Flat) { 1.5 } else { 0.5 };
+    let dims = RoomDims {
         width: parse_len(w, current.width, 1.5, 15.0)?,
         length: parse_len(l, current.length, 1.5, 15.0)?,
-        height: parse_len(h, current.height, 1.5, 10.0)?,
-    })
+        height: parse_len(h, current.height, min_h, 40.0)?,
+        ceiling: current.ceiling,
+        footprint: current.footprint,
+    }
+    .normalized();
+    dims.is_valid().then_some(dims)
+}
+
+fn ceiling_ui_state(r: RoomDims) -> (i32, i32, f64) {
+    match r.ceiling {
+        Ceiling::Flat => (0, SlopeWall::Back.index() as i32, r.height),
+        Ceiling::Slanted { high_wall, high_height } => (1, high_wall.index() as i32, high_height),
+        Ceiling::Gable { ridge, peak_height } => (2, ridge.index() as i32, peak_height),
+        Ceiling::DoubleGable { flat_height, .. } => (3, 0, flat_height),
+    }
+}
+
+fn ceiling_run_state(r: RoomDims) -> (f64, f32, String) {
+    match r.ceiling {
+        Ceiling::DoubleGable { slope_run, .. } => {
+            let half_min = 0.5 * r.width.min(r.length);
+            let run = slope_run.clamp(0.05, half_min);
+            // Fraction of the smaller cross-section occupied by the central flat roof.
+            let flat_w = (r.width - 2.0 * run).max(0.0);
+            let flat_l = (r.length - 2.0 * run).max(0.0);
+            let flat_frac = ((1.0 - run / half_min.max(1e-6)) * 0.85).clamp(0.0, 0.82) as f32;
+            let flat_label = if flat_w > 0.05 && flat_l > 0.05 {
+                format!("Flat {} × {}", units::len(flat_w), units::len(flat_l))
+            } else {
+                "Pyramid peak".to_string()
+            };
+            (run, flat_frac, flat_label)
+        }
+        _ => (0.0, 0.0, String::new()),
+    }
+}
+
+fn apply_ceiling_edit(current: RoomDims, kind: i32, dir: i32, high_text: &str) -> Option<RoomDims> {
+    let (cur_kind, _, cur_high) = ceiling_ui_state(current);
+    let fp = current.footprint;
+    let next = match kind {
+        0 => RoomDims::new(current.width, current.length, current.mean_height().clamp(1.5, 40.0)).with_footprint(fp),
+        1 => {
+            let high_wall = SlopeWall::from_index(dir.clamp(0, 3) as usize);
+            if cur_kind == 0 {
+                let lo = current.height.min(2.0).clamp(0.5, 39.5);
+                let hi = (current.height + 0.8).clamp(lo.max(1.5) + 0.2, 40.0);
+                RoomDims::slanted(current.width, current.length, lo, hi, high_wall).with_footprint(fp)
+            } else {
+                let hi = parse_len(high_text, cur_high, 0.5, 40.0)?;
+                RoomDims::slanted(current.width, current.length, current.height, hi, high_wall)
+                    .with_footprint(fp)
+                    .normalized()
+            }
+        }
+        2 => {
+            let ridge = RidgeAxis::from_index(dir.clamp(0, 1) as usize);
+            if cur_kind == 0 {
+                let lo = current.height.min(2.0).clamp(0.5, 39.5);
+                let hi = (current.height + 0.8).clamp(lo.max(1.5) + 0.2, 40.0);
+                RoomDims::gable(current.width, current.length, lo, hi, ridge).with_footprint(fp)
+            } else {
+                let hi = parse_len(high_text, cur_high, 0.5, 40.0)?;
+                RoomDims::gable(current.width, current.length, current.height, hi, ridge)
+                    .with_footprint(fp)
+                    .normalized()
+            }
+        }
+        3 => {
+            let half_min = 0.5 * current.width.min(current.length);
+            let default_run = (0.25 * current.width.min(current.length)).clamp(0.35, half_min);
+            if cur_kind == 0 {
+                let lo = current.height.min(1.5).clamp(0.5, 39.5);
+                let hi = current.height.max(lo + 0.8).clamp(1.5, 40.0);
+                RoomDims::double_gable(current.width, current.length, lo, hi, default_run)
+                    .with_footprint(fp)
+                    .normalized()
+            } else {
+                let hi = parse_len(high_text, cur_high, 0.5, 40.0)?;
+                let run = match current.ceiling {
+                    Ceiling::DoubleGable { slope_run, .. } => slope_run,
+                    _ => default_run,
+                };
+                RoomDims::double_gable(current.width, current.length, current.height, hi, run)
+                    .with_footprint(fp)
+                    .normalized()
+            }
+        }
+        _ => return None,
+    };
+    next.is_valid().then_some(next)
+}
+
+fn shape_ui_state(r: RoomDims) -> (i32, i32, f64, f64, f64) {
+    match r.footprint {
+        Footprint::Rectangle => (0, CutoutCorner::BackRight.index() as i32, 0.0, 0.0, 0.0),
+        Footprint::LShape { corner, cut_width, cut_length } => (1, corner.index() as i32, cut_width, cut_length, 0.0),
+        Footprint::UShape { side, notch_width, notch_depth, notch_offset } => {
+            (2, side.index() as i32, notch_width, notch_depth, notch_offset)
+        }
+    }
+}
+
+fn apply_shape_edit(current: RoomDims, kind: i32, orient: i32, cut_w_text: &str, cut_l_text: &str) -> Option<RoomDims> {
+    let (cur_kind, _, cur_cw, cur_cl, cur_off) = shape_ui_state(current);
+    let mut base = current;
+    let next = match kind {
+        0 => base.with_footprint(Footprint::Rectangle),
+        1 => {
+            let corner = CutoutCorner::from_index(orient.clamp(0, 3) as usize);
+            let max_cw = (base.width - MIN_WING_M).max(MIN_CUTOUT_M);
+            let max_cl = (base.length - MIN_WING_M).max(MIN_CUTOUT_M);
+            let (cw, cl) = if cur_kind != 1 {
+                ((base.width * 0.42).clamp(MIN_CUTOUT_M, max_cw), (base.length * 0.42).clamp(MIN_CUTOUT_M, max_cl))
+            } else {
+                (
+                    parse_len(cut_w_text, cur_cw, MIN_CUTOUT_M, max_cw)?,
+                    parse_len(cut_l_text, cur_cl, MIN_CUTOUT_M, max_cl)?,
+                )
+            };
+            base.with_footprint(Footprint::LShape { corner, cut_width: cw, cut_length: cl })
+        }
+        2 => {
+            let side = SlopeWall::from_index(orient.clamp(0, 3) as usize);
+            let fb = matches!(side, SlopeWall::Front | SlopeWall::Back);
+            let min_along = 2.0 * MIN_WING_M + MIN_CUTOUT_M;
+            if cur_kind != 2 {
+                // Ensure the room is wide enough along the notched wall for two wings + a notch.
+                if fb && base.width < min_along {
+                    base.width = (min_along + 0.4).min(15.0);
+                } else if !fb && base.length < min_along {
+                    base.length = (min_along + 0.4).min(15.0);
+                }
+            }
+            let (along, perp) = if fb { (base.width, base.length) } else { (base.length, base.width) };
+            if along < min_along - 1e-6 {
+                return None;
+            }
+            let max_nw = (along - 2.0 * MIN_WING_M).max(MIN_CUTOUT_M);
+            let max_nd = (perp - MIN_WING_M).max(MIN_CUTOUT_M);
+            let (nw, nd, off) = if cur_kind != 2 {
+                ((along * 0.36).clamp(MIN_CUTOUT_M, max_nw), (perp * 0.36).clamp(MIN_CUTOUT_M, max_nd), 0.0)
+            } else {
+                (
+                    parse_len(cut_w_text, cur_cw, MIN_CUTOUT_M, max_nw)?,
+                    parse_len(cut_l_text, cur_cl, MIN_CUTOUT_M, max_nd)?,
+                    cur_off,
+                )
+            };
+            base.with_footprint(Footprint::UShape { side, notch_width: nw, notch_depth: nd, notch_offset: off })
+        }
+        _ => return None,
+    }
+    .normalized();
+    next.is_valid().then_some(next)
+}
+
+fn apply_cutout_resize(current: RoomDims, cw: f64, cl: f64, offset: f64) -> Option<RoomDims> {
+    if !cw.is_finite() || !cl.is_finite() || !offset.is_finite() {
+        return None;
+    }
+    let next = match current.footprint {
+        Footprint::Rectangle => return None,
+        Footprint::LShape { corner, .. } => {
+            current.with_footprint(Footprint::LShape { corner, cut_width: cw, cut_length: cl })
+        }
+        Footprint::UShape { side, .. } => {
+            current.with_footprint(Footprint::UShape { side, notch_width: cw, notch_depth: cl, notch_offset: offset })
+        }
+    }
+    .normalized();
+    next.is_valid().then_some(next)
+}
+
+fn shape_area_and_hint(r: RoomDims) -> (String, String) {
+    let area = r.floor_area();
+    let area_label = if units::imperial() { format!("{:.0} sq ft", area * 10.76391) } else { format!("{area:.1} m²") };
+    let hint = match r.footprint {
+        Footprint::Rectangle => String::new(),
+        Footprint::LShape { corner, .. } => {
+            let cname = match corner {
+                CutoutCorner::FrontLeft => "Front-left",
+                CutoutCorner::FrontRight => "Front-right",
+                CutoutCorner::BackLeft => "Back-left",
+                CutoutCorner::BackRight => "Back-right",
+            };
+            format!("{cname} cutout · click a corner above or drag the amber corner on the plan.")
+        }
+        Footprint::UShape { side, .. } => {
+            let sname = match side {
+                SlopeWall::Front => "Front-wall",
+                SlopeWall::Back => "Back-wall",
+                SlopeWall::Left => "Left-wall",
+                SlopeWall::Right => "Right-wall",
+            };
+            format!("{sname} notch · click a side above or drag the notch edges on the plan.")
+        }
+    };
+    (area_label, hint)
+}
+
+/// Parse a typed slope angle in degrees (e.g. `"13.1"`, `"13.1°"`, `"13,1 deg"`), `0..=75°`.
+fn parse_angle_deg(text: &str) -> Option<f64> {
+    let cleaned = text.trim().replace(',', ".");
+    let cleaned = cleaned.trim_end_matches(|c: char| c == '°' || c.is_ascii_alphabetic() || c.is_whitespace());
+    let v: f64 = cleaned.parse().ok()?;
+    (v.is_finite() && (0.0..=75.0).contains(&v)).then_some(v)
+}
+
+/// Standing-headroom reference threshold: 2.0 m (metric) or 6′ 6″ (imperial).
+fn headroom_threshold_m(imperial: bool) -> f64 {
+    if imperial {
+        6.5 * 0.3048
+    } else {
+        2.0
+    }
+}
+
+/// Compact height label for iso-height contour lines on the top-down floor plan.
+fn format_contour_height(h_m: f64, imperial: bool) -> String {
+    if imperial {
+        let total_in = (h_m / 0.0254).round() as i64;
+        let (ft, inch) = (total_in / 12, total_in % 12);
+        if inch == 0 {
+            format!("{ft}′")
+        } else {
+            format!("{ft}′ {inch}″")
+        }
+    } else if (h_m * 10.0 - (h_m * 10.0).round()).abs() < 0.05 {
+        format!("{h_m:.1} m")
+    } else {
+        format!("{h_m:.2} m")
+    }
+}
+
+/// Fraction (`0..=1`) of the ceiling slope run where height is below standing headroom.
+fn ceiling_low_zone_frac(r: RoomDims) -> f32 {
+    if r.is_flat() {
+        return 0.0;
+    }
+    let hr = headroom_threshold_m(units::imperial());
+    let lo = r.min_height();
+    let hi = r.max_height();
+    if lo >= hr {
+        0.0
+    } else if hi <= hr {
+        1.0
+    } else {
+        ((hr - lo) / (hi - lo)).clamp(0.0, 1.0) as f32
+    }
+}
+
+/// Iso-height contour lines across the floor plan for sloped and gable ceilings.
+fn build_ceiling_contours(r: RoomDims) -> Vec<PlannerCeilingContour> {
+    if r.is_flat() {
+        return Vec::new();
+    }
+    let r = r.normalized();
+    let lo = r.min_height();
+    let hi = r.max_height();
+    let dh = hi - lo;
+    if dh < 0.05 {
+        return Vec::new();
+    }
+    let imp = units::imperial();
+    let step = if imp {
+        if dh <= 1.8 {
+            0.3048 // 1 ft
+        } else if dh <= 4.2 {
+            0.6096 // 2 ft
+        } else {
+            0.9144 // 3 ft
+        }
+    } else if dh <= 0.9 {
+        0.25
+    } else if dh <= 2.8 {
+        0.5
+    } else {
+        1.0
+    };
+
+    let hr = headroom_threshold_m(imp);
+    let mut levels: Vec<(f64, bool)> = Vec::new();
+    let first_k = (lo / step).floor() as i64 + 1;
+    let last_k = (hi / step).ceil() as i64 - 1;
+    for k in first_k..=last_k {
+        let h = k as f64 * step;
+        let t = (h - lo) / dh;
+        if (0.10..=0.90).contains(&t) {
+            let is_hr = (h - hr).abs() < 0.04;
+            levels.push((h, is_hr));
+        }
+    }
+    // Always include the standing-headroom boundary line when the ceiling crosses it cleanly.
+    let t_hr = (hr - lo) / dh;
+    if (0.08..=0.92).contains(&t_hr) && !levels.iter().any(|&(h, _)| (h - hr).abs() < step * 0.35) {
+        levels.push((hr, true));
+        levels.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+
+    let mut out = Vec::new();
+    let w = r.width as f32;
+    let l = r.length as f32;
+    for (h, is_hr) in levels {
+        let t = ((h - lo) / dh) as f32;
+        let label =
+            if is_hr { format!("{} headroom", format_contour_height(h, imp)) } else { format_contour_height(h, imp) };
+        match r.ceiling {
+            Ceiling::Flat => {}
+            Ceiling::Slanted { high_wall, .. } => {
+                let (x1, y1, x2, y2) = match high_wall {
+                    SlopeWall::Back => (0.0, t * l, w, t * l),
+                    SlopeWall::Front => (0.0, (1.0 - t) * l, w, (1.0 - t) * l),
+                    SlopeWall::Right => (t * w, 0.0, t * w, l),
+                    SlopeWall::Left => ((1.0 - t) * w, 0.0, (1.0 - t) * w, l),
+                };
+                out.push(PlannerCeilingContour { x1, y1, x2, y2, label: label.into(), low_headroom: is_hr });
+            }
+            Ceiling::Gable { ridge, .. } => match ridge {
+                RidgeAxis::FrontToBack => {
+                    let xa = 0.5 * t * w;
+                    let xb = (1.0 - 0.5 * t) * w;
+                    out.push(PlannerCeilingContour {
+                        x1: xa,
+                        y1: 0.0,
+                        x2: xa,
+                        y2: l,
+                        label: label.clone().into(),
+                        low_headroom: is_hr,
+                    });
+                    out.push(PlannerCeilingContour {
+                        x1: xb,
+                        y1: 0.0,
+                        x2: xb,
+                        y2: l,
+                        label: label.into(),
+                        low_headroom: is_hr,
+                    });
+                }
+                RidgeAxis::LeftToRight => {
+                    let ya = 0.5 * t * l;
+                    let yb = (1.0 - 0.5 * t) * l;
+                    out.push(PlannerCeilingContour {
+                        x1: 0.0,
+                        y1: ya,
+                        x2: w,
+                        y2: ya,
+                        label: label.clone().into(),
+                        low_headroom: is_hr,
+                    });
+                    out.push(PlannerCeilingContour {
+                        x1: 0.0,
+                        y1: yb,
+                        x2: w,
+                        y2: yb,
+                        label: label.into(),
+                        low_headroom: is_hr,
+                    });
+                }
+            },
+            Ceiling::DoubleGable { slope_run, .. } => {
+                let d = t * (slope_run as f32).min(0.5 * w.min(l));
+                let x0 = d;
+                let x1 = (w - d).max(x0);
+                let y0 = d;
+                let y1 = (l - d).max(y0);
+                out.push(PlannerCeilingContour {
+                    x1: x0,
+                    y1: y0,
+                    x2: x1,
+                    y2: y0,
+                    label: label.into(),
+                    low_headroom: is_hr,
+                });
+                out.push(PlannerCeilingContour {
+                    x1: x0,
+                    y1,
+                    x2: x1,
+                    y2: y1,
+                    label: SharedString::default(),
+                    low_headroom: is_hr,
+                });
+                out.push(PlannerCeilingContour {
+                    x1: x0,
+                    y1: y0,
+                    x2: x0,
+                    y2: y1,
+                    label: SharedString::default(),
+                    low_headroom: is_hr,
+                });
+                out.push(PlannerCeilingContour {
+                    x1,
+                    y1: y0,
+                    x2: x1,
+                    y2: y1,
+                    label: SharedString::default(),
+                    low_headroom: is_hr,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Human-readable measurement tips, pitch info, and span for sloped/gable ceilings.
+struct CeilingDescriptions {
+    pitch_tip: String,
+    low_wall_tip: String,
+    high_wall_tip: String,
+    span_label: String,
+    measure_hint: String,
+}
+
+fn ceiling_descriptions(r: RoomDims) -> CeilingDescriptions {
+    let r = r.normalized();
+    let deg = r.slope_angle_deg();
+    let tan = deg.to_radians().tan();
+    let grade_pct = tan * 100.0;
+    let pitch_12 = tan * 12.0;
+    let span = r.slope_span();
+    let span_label = if span > 0.0 { units::len(span) } else { String::new() };
+    match r.ceiling {
+        Ceiling::Flat => CeilingDescriptions {
+            pitch_tip: String::new(),
+            low_wall_tip: String::new(),
+            high_wall_tip: String::new(),
+            span_label: String::new(),
+            measure_hint: String::new(),
+        },
+        Ceiling::Slanted { high_wall, .. } => {
+            let hi_w = high_wall.name();
+            let lo_w = high_wall.opposite().name();
+            CeilingDescriptions {
+                pitch_tip: format!(
+                    "Ceiling pitch: {deg:.1}° ({grade_pct:.0}% grade · {pitch_12:.1}:12 roof pitch) across {span_label}.\nType an angle in degrees (e.g. from a phone level app) to compute the {hi_w} wall height from the {lo_w} wall."
+                ),
+                low_wall_tip: format!(
+                    "Measure straight up from the floor to the ceiling at the {lo_w} wall (lowest wall). Press Enter to apply."
+                ),
+                high_wall_tip: format!(
+                    "Measure straight up from the floor to the ceiling at the {hi_w} wall (highest wall). Press Enter to apply."
+                ),
+                span_label,
+                measure_hint: format!(
+                    "Measure floor-to-ceiling at the {lo_w} (low) and {hi_w} (high) walls, or type the angle."
+                ),
+            }
+        }
+        Ceiling::Gable { ridge, .. } => {
+            let eaves = match ridge {
+                RidgeAxis::FrontToBack => "Left & Right",
+                RidgeAxis::LeftToRight => "Front & Back",
+            };
+            CeilingDescriptions {
+                pitch_tip: format!(
+                    "Roof pitch: {deg:.1}° ({grade_pct:.0}% grade · {pitch_12:.1}:12) on both slopes.\nType an angle in degrees (e.g. from a phone level app) to compute the centre peak height from the outer walls."
+                ),
+                low_wall_tip: format!(
+                    "Measure straight up from the floor to where the ceiling meets the {eaves} walls (eave height). Press Enter to apply."
+                ),
+                high_wall_tip: "Measure straight up from the floor to the highest centre ridge (peak height). Press Enter to apply."
+                    .to_string(),
+                span_label,
+                measure_hint: format!(
+                    "Measure at the {eaves} walls and the centre peak, or type the roof pitch angle."
+                ),
+            }
+        }
+        Ceiling::DoubleGable { slope_run, .. } => {
+            let flat_w = (r.width - 2.0 * slope_run).max(0.0);
+            let flat_l = (r.length - 2.0 * slope_run).max(0.0);
+            let deck = if flat_w > 0.05 && flat_l > 0.05 {
+                format!("flat centre {} × {}", units::len(flat_w), units::len(flat_l))
+            } else {
+                "pyramid hip peak".to_string()
+            };
+            CeilingDescriptions {
+                pitch_tip: format!(
+                    "4-way attic pitch: {deg:.1}° ({grade_pct:.0}% grade · {pitch_12:.1}:12) across {} on all four sides ({deck}).\nType an angle in degrees to compute the slope run from wall height and flat top.",
+                    units::len(slope_run)
+                ),
+                low_wall_tip: "Measure straight up from the floor to the knee wall where all four roof slopes begin (eave height). Press Enter to apply."
+                    .to_string(),
+                high_wall_tip: "Measure straight up from the floor to the central flat ceiling deck. Press Enter to apply."
+                    .to_string(),
+                span_label,
+                measure_hint: format!(
+                    "4-way gable with {deck}. Set knee wall, flat top, and either angle or horizontal slope run."
+                ),
+            }
+        }
+    }
 }
 
 /// Ease-out cubic interpolation curve (`0..=1` → `0..=1`).
@@ -463,11 +998,10 @@ fn lerp_layout(from: &Layout, to: &Layout, t: f64) -> Layout {
     out
 }
 
-/// Clamp `(x, y)` inside `room` with `WALL_MARGIN_M` from every wall.
+/// Clamp `(x, y)` inside `room` with `WALL_MARGIN_M` from every outer or inner wall.
 fn clamp_xy(room: RoomDims, x: f64, y: f64) -> (f64, f64) {
-    let mx = WALL_MARGIN_M.min(room.width * 0.5);
-    let my = WALL_MARGIN_M.min(room.length * 0.5);
-    (x.clamp(mx, (room.width - mx).max(mx)), y.clamp(my, (room.length - my).max(my)))
+    let p = room.clamp(Point3::new(x, y, 0.5 * room.max_height()), WALL_MARGIN_M);
+    (p.x, p.y)
 }
 
 /// Number of items on the plan: the seat, the speakers, then the objects.
@@ -529,25 +1063,8 @@ fn orientation_of(layout: &Layout) -> Orientation {
     let room = layout.room;
     let s = layout.seat;
     let a = layout.mirror_axis();
-    // Distance from the seat to the room edge going along `u`.
-    let reach = |u: (f64, f64)| -> f64 {
-        let mut t = f64::INFINITY;
-        if u.0 > 1e-12 {
-            t = t.min((room.width - s.x) / u.0);
-        } else if u.0 < -1e-12 {
-            t = t.min(s.x / -u.0);
-        }
-        if u.1 > 1e-12 {
-            t = t.min((room.length - s.y) / u.1);
-        } else if u.1 < -1e-12 {
-            t = t.min(s.y / -u.1);
-        }
-        if t.is_finite() {
-            t.max(0.0)
-        } else {
-            0.0
-        }
-    };
+    // Distance from the seat to the nearest room wall (outer or inner) going along `u`.
+    let reach = |u: (f64, f64)| -> f64 { room.ray_hit_wall_2d(s.x, s.y, u.0, u.1).map_or(0.0, |(t, _)| t.max(0.0)) };
     let fwd = reach(a);
     let back = reach((-a.0, -a.1));
     let anchor = layout.anchor();
@@ -748,14 +1265,38 @@ fn build_scores(layout: &Layout, analysis: &Analysis) -> Vec<PlannerScore> {
 
     let image_detail = if sc.image.is_some() {
         let mut parts = Vec::new();
+        let occ_reason = |by_object: Option<usize>| match by_object {
+            None => "wall".to_string(),
+            Some(k) => layout.objects.get(k).map_or("furniture", |o| o.kind.name()).to_lowercase(),
+        };
+        let li = layout.speakers.iter().position(|s| s.role == Role::Left);
+        let ri = layout.speakers.iter().position(|s| s.role == Role::Right);
+        let l_occ = li.and_then(|i| analysis.occluded.iter().find(|o| o.speaker == i));
+        let r_occ = ri.and_then(|i| analysis.occluded.iter().find(|o| o.speaker == i));
+        match (l_occ, r_occ) {
+            (Some(lo), Some(ro)) => {
+                let lr = occ_reason(lo.by_object);
+                let rr = occ_reason(ro.by_object);
+                if lr == rr {
+                    parts.push(format!("Left and Right blocked by {lr}"));
+                } else {
+                    parts.push("Left and Right blocked".to_string());
+                }
+            }
+            (Some(lo), None) => parts.push(format!("Left blocked by {}", occ_reason(lo.by_object))),
+            (None, Some(ro)) => parts.push(format!("Right blocked by {}", occ_reason(ro.by_object))),
+            (None, None) => {}
+        }
         if let Some(ang) = analysis.stereo_angle_deg {
             parts.push(format!("{ang:.0}°"));
         }
-        if let Some(diff) = analysis.distance_diff_m {
-            if diff < 0.005 {
-                parts.push("equal distances".to_string());
-            } else {
-                parts.push(format!("distances equal within {}", units::short(diff)));
+        if l_occ.is_none() && r_occ.is_none() {
+            if let Some(diff) = analysis.distance_diff_m {
+                if diff < 0.005 {
+                    parts.push("equal distances".to_string());
+                } else {
+                    parts.push(format!("distances equal within {}", units::short(diff)));
+                }
             }
         }
         parts.join(" · ")
@@ -767,8 +1308,8 @@ fn build_scores(layout: &Layout, analysis: &Analysis) -> Vec<PlannerScore> {
         value: sc.image.unwrap_or(0.0).clamp(0.0, 100.0) as f32,
         available: sc.image.is_some(),
         detail: image_detail.into(),
-        tip: "Stereo angle at the seat (60° ideal, ITU-R BS.775), equal distances to the ears (±1 cm ideal) and equal \
-              side-wall gaps."
+        tip: "Stereo angle at the seat (60° ideal, ITU-R BS.775), equal distances to the ears (±1 cm ideal), equal \
+              side-wall gaps, and clear line of sight to both speakers."
             .into(),
     });
 
@@ -886,8 +1427,21 @@ fn cabinet_back_gap(room: RoomDims, seat: Point3, sp: &PlannedSpeaker) -> Option
     }
     let d = sp.depth();
     let (bx, by) = (sp.pos.x - dx / n * d, sp.pos.y - dy / n * d);
-    [(bx, "left"), (room.width - bx, "right"), (by, "front"), (room.length - by, "back")]
-        .into_iter()
+    if room.is_rectangular() {
+        return [(bx, "left"), (room.width - bx, "right"), (by, "front"), (room.length - by, "back")]
+            .into_iter()
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+    }
+    let dirs = [(-1.0, 0.0, "left"), (1.0, 0.0, "right"), (0.0, -1.0, "front"), (0.0, 1.0, "back")];
+    if !room.contains_xy(bx, by) {
+        return Some((0.0, "inner"));
+    }
+    dirs.into_iter()
+        .filter_map(|(ux, uy, fallback)| {
+            let (t, seg) = room.ray_hit_wall_2d(bx, by, ux, uy)?;
+            let name = if seg.is_inner { "inner" } else { fallback };
+            Some((t, name))
+        })
         .min_by(|a, b| a.0.total_cmp(&b.0))
 }
 
@@ -909,8 +1463,13 @@ fn build_selection_card(layout: &Layout, analysis: &Analysis, selected: Option<u
                 units::short(sph_core::planner::SEAT_PITCH_M)
             ),
         };
+        let ceiling_line = if room.is_flat() {
+            String::new()
+        } else {
+            format!("\nCeiling above ears: {}", units::len(room.ceiling_height_at(s.x, s.y)))
+        };
         let detail = format!(
-            "{} from the front wall · {} from the {side_name} wall\n{} from the back wall ({pct:.0}% of room length)\n{seats} · faces the {}",
+            "{} from the front wall · {} from the {side_name} wall\n{} from the back wall ({pct:.0}% of room length)\n{seats} · faces the {}{ceiling_line}",
             units::len(s.y),
             units::len(side_d),
             units::len(back_d),
@@ -994,8 +1553,11 @@ fn build_selection_card(layout: &Layout, analysis: &Analysis, selected: Option<u
     if let Some((gap, wall)) = cabinet_back_gap(room, layout.seat, sp) {
         lines.push(format!("Back of the cabinet ≈ {} from the {wall} wall", units::len(gap.max(0.0))));
     }
+    if !room.is_flat() {
+        lines.push(format!("Ceiling above: {}", units::len(room.ceiling_height_at(sp.pos.x, sp.pos.y))));
+    }
     if let Some(b) = analysis.boundaries.iter().find(|b| b.speaker == sp_idx) {
-        let floor = if sp.bass_z() > room.height - sp.bass_z() { "ceiling" } else { "floor" };
+        let floor = if sp.bass_z() > room.ceiling_clearance(sp.bass_pos()) { "ceiling" } else { "floor" };
         lines.push(format!(
             "Boundary dip {:.0} dB at {:.0} Hz ({} wall {}, {} wall {}, {floor} {}) · floor bounce ≈ {:.0} Hz",
             b.dip_db,
@@ -1049,6 +1611,7 @@ enum MarkerAction {
     /// Put a panel over this reflection point, or take away the one covering it.
     TogglePanel {
         wall: Wall,
+        coord: Option<f64>,
         x: f64,
         y: f64,
     },
@@ -1112,11 +1675,18 @@ fn build_guides_and_markers(
     let mut actions = Vec::new();
 
     // 1. Stereo triangle (guide kind 1): L–R angle, L–seat and R–seat distances.
-    if let (Some(l), Some(r)) =
-        (layout.speakers.iter().find(|s| s.role == Role::Left), layout.speakers.iter().find(|s| s.role == Role::Right))
-    {
+    let lr_pair = layout
+        .speakers
+        .iter()
+        .enumerate()
+        .find(|(_, s)| s.role == Role::Left)
+        .zip(layout.speakers.iter().enumerate().find(|(_, s)| s.role == Role::Right));
+    if let Some(((li, l), (ri, r))) = lr_pair {
         let good = analysis.scores.image.is_some_and(|v| v >= 80.0);
         let col = if good { color_rgb(QUALITY_HI) } else { color_rgb(QUALITY_MID) };
+        let red = color_rgb(QUALITY_LO);
+        let l_blocked = analysis.occluded.iter().any(|o| o.speaker == li);
+        let r_blocked = analysis.occluded.iter().any(|o| o.speaker == ri);
         let angle_deg = analysis.stereo_angle_deg.unwrap_or_else(|| {
             let a = (l.pos.x - layout.seat.x).atan2(layout.seat.y - l.pos.y);
             let b = (r.pos.x - layout.seat.x).atan2(layout.seat.y - r.pos.y);
@@ -1131,23 +1701,45 @@ fn build_guides_and_markers(
             kind: 1,
             color: col,
         });
+        let l_dist = units::len(l.pos.dist(&layout.seat));
         guides.push(PlannerGuide {
             x1: l.pos.x as f32,
             y1: l.pos.y as f32,
             x2: layout.seat.x as f32,
             y2: layout.seat.y as f32,
-            label: units::len(l.pos.dist(&layout.seat)).into(),
+            label: if l_blocked { format!("{l_dist} · blocked").into() } else { l_dist.into() },
             kind: 1,
-            color: col,
+            color: if l_blocked { red } else { col },
         });
+        let r_dist = units::len(r.pos.dist(&layout.seat));
         guides.push(PlannerGuide {
             x1: r.pos.x as f32,
             y1: r.pos.y as f32,
             x2: layout.seat.x as f32,
             y2: layout.seat.y as f32,
-            label: units::len(r.pos.dist(&layout.seat)).into(),
+            label: if r_blocked { format!("{r_dist} · blocked").into() } else { r_dist.into() },
             kind: 1,
-            color: col,
+            color: if r_blocked { red } else { col },
+        });
+    }
+
+    // 1b. Non-L/R main speakers blocked by a room wall (L/U cutout or notch).
+    for occ in &analysis.occluded {
+        if occ.by_object.is_some() {
+            continue;
+        }
+        if lr_pair.is_some_and(|((li, _), (ri, _))| occ.speaker == li || occ.speaker == ri) {
+            continue;
+        }
+        let Some(sp) = layout.speakers.get(occ.speaker) else { continue };
+        guides.push(PlannerGuide {
+            x1: sp.pos.x as f32,
+            y1: sp.pos.y as f32,
+            x2: layout.seat.x as f32,
+            y2: layout.seat.y as f32,
+            label: format!("{} blocked by a wall", sp.role.short()).into(),
+            kind: 2,
+            color: color_rgb(QUALITY_LO),
         });
     }
 
@@ -1182,7 +1774,18 @@ fn build_guides_and_markers(
                 color: col,
                 treated: refl.treated,
             });
-            actions.push(MarkerAction::TogglePanel { wall: refl.wall, x: refl.x, y: refl.y });
+            let panel_coord = if layout.room.is_rectangular() {
+                None
+            } else {
+                layout
+                    .room
+                    .wall_segments()
+                    .into_iter()
+                    .filter(|seg| seg.is_inner && seg.contains_xy(refl.x, refl.y, 0.03))
+                    .map(|seg| seg.coord())
+                    .next()
+            };
+            actions.push(MarkerAction::TogglePanel { wall: refl.wall, coord: panel_coord, x: refl.x, y: refl.y });
         }
         // Floor reflections, once there is a rug to put under them.
         if layout.objects.iter().any(|o| o.kind == ObjectKind::Rug) {
@@ -1213,16 +1816,19 @@ fn build_guides_and_markers(
         };
         if let Some((ix, iy)) = pos {
             let wall_col = Color::from_rgb_u8(100, 116, 139);
-            let w = layout.room.width;
-            let l = layout.room.length;
-            // Nearest side wall.
-            if ix <= w - ix {
+            let room = layout.room;
+            let dl = room.ray_hit_wall_2d(ix, iy, -1.0, 0.0).map_or(ix, |(t, _)| t);
+            let dr = room.ray_hit_wall_2d(ix, iy, 1.0, 0.0).map_or((room.width - ix).max(0.0), |(t, _)| t);
+            let df = room.ray_hit_wall_2d(ix, iy, 0.0, -1.0).map_or(iy, |(t, _)| t);
+            let db = room.ray_hit_wall_2d(ix, iy, 0.0, 1.0).map_or((room.length - iy).max(0.0), |(t, _)| t);
+            // Nearest side wall (outer or inner).
+            if dl <= dr {
                 guides.push(PlannerGuide {
-                    x1: 0.0,
+                    x1: (ix - dl) as f32,
                     y1: iy as f32,
                     x2: ix as f32,
                     y2: iy as f32,
-                    label: units::len(ix).into(),
+                    label: units::len(dl).into(),
                     kind: 0,
                     color: wall_col,
                 });
@@ -1230,31 +1836,31 @@ fn build_guides_and_markers(
                 guides.push(PlannerGuide {
                     x1: ix as f32,
                     y1: iy as f32,
-                    x2: w as f32,
+                    x2: (ix + dr) as f32,
                     y2: iy as f32,
-                    label: units::len(w - ix).into(),
+                    label: units::len(dr).into(),
                     kind: 0,
                     color: wall_col,
                 });
             }
-            // Front wall.
+            // Front wall (or inner wall ahead).
             guides.push(PlannerGuide {
                 x1: ix as f32,
-                y1: 0.0,
+                y1: (iy - df) as f32,
                 x2: ix as f32,
                 y2: iy as f32,
-                label: units::len(iy).into(),
+                label: units::len(df).into(),
                 kind: 0,
                 color: wall_col,
             });
-            // Seat: also back wall.
+            // Seat: also back wall (or inner wall behind).
             if idx == 0 {
                 guides.push(PlannerGuide {
                     x1: ix as f32,
                     y1: iy as f32,
                     x2: ix as f32,
-                    y2: l as f32,
-                    label: units::len((l - iy).max(0.0)).into(),
+                    y2: (iy + db) as f32,
+                    label: units::len(db).into(),
                     kind: 0,
                     color: wall_col,
                 });
@@ -1355,6 +1961,7 @@ struct Controller {
     wave_playing: bool,
     mirror_lock: bool,
     show_reflections: bool,
+    show_ceiling: bool,
     show_intro: bool,
 
     items_model: Rc<VecModel<PlannerItem>>,
@@ -1412,6 +2019,7 @@ impl Controller {
             map_freq: self.map_freq,
             mirror_lock: self.mirror_lock,
             show_reflections: self.show_reflections,
+            show_ceiling: self.show_ceiling,
             area_index: self.layout.area as i32,
             eq_index: self.layout.eq.index(),
             show_intro: self.show_intro,
@@ -1556,12 +2164,66 @@ impl UiPatch {
     fn apply(self, ui: &AppWindow) {
         let p = ui.global::<Planner>();
         if let Some(r) = self.room {
+            let (ckind, cdir, chigh) = ceiling_ui_state(r);
+            let (crun, cflat_frac, cflat_label) = ceiling_run_state(r);
+            let (skind, sorient, cw, cl, coff) = shape_ui_state(r);
+            let (area_label, shape_hint) = shape_area_and_hint(r);
             p.set_room_w(r.width as f32);
             p.set_room_l(r.length as f32);
             p.set_room_h(r.height as f32);
+            p.set_room_h_high(chigh as f32);
+            p.set_ceiling_kind(ckind);
+            p.set_ceiling_dir(cdir);
+            p.set_ceiling_run(crun as f32);
+            p.set_ceiling_run_text(if ckind == 3 { units::field(crun).into() } else { SharedString::default() });
+            p.set_ceiling_flat_frac(cflat_frac);
+            p.set_ceiling_flat_label(cflat_label.into());
+            p.set_shape_kind(skind);
+            p.set_shape_orient(sorient);
+            p.set_cut_w(cw as f32);
+            p.set_cut_l(cl as f32);
+            p.set_cut_offset(coff as f32);
+            p.set_cut_w_text(if skind != 0 { units::field(cw).into() } else { SharedString::default() });
+            p.set_cut_l_text(if skind != 0 { units::field(cl).into() } else { SharedString::default() });
+            p.set_shape_area_label(area_label.into());
+            p.set_shape_hint(shape_hint.into());
+            if let Some([x0, y0, x1, y1]) = r.cutout_rect() {
+                p.set_has_cutout(true);
+                p.set_cut_x0(x0 as f32);
+                p.set_cut_y0(y0 as f32);
+                p.set_cut_x1(x1 as f32);
+                p.set_cut_y1(y1 as f32);
+            } else {
+                p.set_has_cutout(false);
+                p.set_cut_x0(0.0);
+                p.set_cut_y0(0.0);
+                p.set_cut_x1(0.0);
+                p.set_cut_y1(0.0);
+            }
             p.set_room_w_text(units::field(r.width).into());
             p.set_room_l_text(units::field(r.length).into());
             p.set_room_h_text(units::field(r.height).into());
+            p.set_room_h_high_text(units::field(chigh).into());
+            let angle_deg = r.slope_angle_deg();
+            let desc = ceiling_descriptions(r);
+            p.set_ceiling_angle_deg(angle_deg as f32);
+            p.set_ceiling_angle_text(format!("{angle_deg:.1}").into());
+            p.set_ceiling_pitch_tip(desc.pitch_tip.into());
+            p.set_ceiling_low_wall_tip(desc.low_wall_tip.into());
+            p.set_ceiling_high_wall_tip(desc.high_wall_tip.into());
+            p.set_ceiling_span_label(desc.span_label.into());
+            p.set_ceiling_measure_hint(desc.measure_hint.into());
+            p.set_ceiling_low_zone_frac(ceiling_low_zone_frac(r));
+            p.set_ceiling_contours(ModelRc::new(VecModel::from(build_ceiling_contours(r))));
+            if r.is_flat() {
+                p.set_ceiling_low_label("".into());
+                p.set_ceiling_high_label("".into());
+                p.set_ceiling_angle_label("".into());
+            } else {
+                p.set_ceiling_low_label(units::len(r.min_height()).into());
+                p.set_ceiling_high_label(units::len(r.max_height()).into());
+                p.set_ceiling_angle_label(format!("{angle_deg:.1}°").into());
+            }
             p.set_room_summary(room_summary(r).into());
         }
         if let Some(upd) = self.items_update {
@@ -1734,7 +2396,21 @@ fn prepare_guides_and_markers(c: &mut Controller) -> (Vec<PlannerGuide>, Vec<Pla
     if c.show_reflections && c.acoustics_for.as_ref() == Some(&c.layout) {
         if let Some(a) = &c.acoustics {
             let (g, m) = build_acoustic_guides(&c.layout, a);
-            guides.extend(g);
+            let red = color_rgb(QUALITY_LO);
+            // Skip duplicate red shadow lines on segments already marked blocked by the stereo triangle.
+            for guide in g {
+                let dup_blocked = guide.color == red
+                    && guides.iter().any(|ex| {
+                        ex.color == red
+                            && (ex.x1 - guide.x1).abs() < 1e-3
+                            && (ex.y1 - guide.y1).abs() < 1e-3
+                            && (ex.x2 - guide.x2).abs() < 1e-3
+                            && (ex.y2 - guide.y2).abs() < 1e-3
+                    });
+                if !dup_blocked {
+                    guides.push(guide);
+                }
+            }
             actions.extend(m.iter().map(|_| MarkerAction::None));
             markers.extend(m);
         }
@@ -2434,6 +3110,7 @@ pub fn setup(ui: &AppWindow) -> PlannerHandle {
         wave_playing: false,
         mirror_lock: saved.mirror_lock,
         show_reflections: saved.show_reflections,
+        show_ceiling: saved.show_ceiling,
         show_intro: saved.show_intro,
         items_model: items_model.clone(),
         marker_actions: Vec::new(),
@@ -2482,7 +3159,7 @@ pub fn setup(ui: &AppWindow) -> PlannerHandle {
         p.set_items(ModelRc::from(items_model));
         p.set_heatmap(empty_image());
 
-        let (patch, mirror_lock, show_reflections) = {
+        let (patch, mirror_lock, show_reflections, show_ceiling) = {
             let mut c = ctrl.borrow_mut();
             let mut patch = prepare_full_patch(&mut c, true);
             patch.items_update = None; // already set above
@@ -2491,10 +3168,11 @@ pub fn setup(ui: &AppWindow) -> PlannerHandle {
             patch.sync_map = Some((c.map_mode, c.map_freq as f32));
             patch.sync_wave = Some(false);
             patch.sync_intro = Some(c.show_intro);
-            (patch, c.mirror_lock, c.show_reflections)
+            (patch, c.mirror_lock, c.show_reflections, c.show_ceiling)
         };
         p.set_mirror_lock(mirror_lock);
         p.set_show_reflections(show_reflections);
+        p.set_show_ceiling(show_ceiling);
         patch.apply(ui);
     }
 
@@ -2560,7 +3238,40 @@ fn show_banner(ctrl: &Rc<RefCell<Controller>>, tip: PlannerTip) {
 }
 
 fn room_summary(r: RoomDims) -> String {
-    format!("{} × {} × {}", units::len(r.width), units::len(r.length), units::len(r.height))
+    let shape_prefix = match r.footprint {
+        Footprint::Rectangle => String::new(),
+        Footprint::LShape { .. } => "L-shape · ".to_string(),
+        Footprint::UShape { .. } => "U-shape · ".to_string(),
+    };
+    let dims = match r.ceiling {
+        Ceiling::Flat => format!("{} × {} × {}", units::len(r.width), units::len(r.length), units::len(r.height)),
+        Ceiling::Slanted { .. } if !r.is_flat() => format!(
+            "{} × {} × {}–{} sloped ({:.1}°)",
+            units::len(r.width),
+            units::len(r.length),
+            units::len(r.min_height()),
+            units::len(r.max_height()),
+            r.slope_angle_deg()
+        ),
+        Ceiling::Gable { .. } if !r.is_flat() => format!(
+            "{} × {} × {}–{} gable ({:.1}°)",
+            units::len(r.width),
+            units::len(r.length),
+            units::len(r.min_height()),
+            units::len(r.max_height()),
+            r.slope_angle_deg()
+        ),
+        Ceiling::DoubleGable { .. } if !r.is_flat() => format!(
+            "{} × {} × {}–{} attic ({:.1}°)",
+            units::len(r.width),
+            units::len(r.length),
+            units::len(r.min_height()),
+            units::len(r.max_height()),
+            r.slope_angle_deg()
+        ),
+        _ => format!("{} × {} × {}", units::len(r.width), units::len(r.length), units::len(r.mean_height())),
+    };
+    format!("{shape_prefix}{dims}")
 }
 
 /// Re-label everything after the length units changed (values are kept as they are, in m).
@@ -2773,14 +3484,15 @@ fn connect_callbacks(ui: &AppWindow, ctrl: &Rc<RefCell<Controller>>) {
             let (ui, opt_patch, target) = {
                 let mut c = ctrl.borrow_mut();
                 let action = index.try_into().ok().and_then(|i: usize| c.marker_actions.get(i).copied());
-                if let Some(MarkerAction::TogglePanel { wall, x, y }) = action {
+                if let Some(MarkerAction::TogglePanel { wall, coord, x, y }) = action {
                     drop(c);
                     commit_edit(&ctrl, None, move |c| {
+                        let room = c.layout.room;
                         let before = c.layout.panels.len();
-                        c.layout.panels.retain(|p| !p.covers(wall, x, y));
+                        c.layout.panels.retain(|p| !p.covers_on_coord(wall, coord, room, x, y));
                         if c.layout.panels.len() == before {
                             let at = if matches!(wall, Wall::Left | Wall::Right) { y } else { x };
-                            c.layout.panels.push(Panel { wall, at, width: PANEL_WIDTH_M });
+                            c.layout.panels.push(Panel { wall, at, width: PANEL_WIDTH_M, coord });
                         }
                         true
                     });
@@ -2922,6 +3634,7 @@ fn connect_callbacks(ui: &AppWindow, ctrl: &Rc<RefCell<Controller>>) {
                 c.banner_tip = None;
                 c.layout.room.width = (w as f64).clamp(1.5, 15.0);
                 c.layout.room.length = (l as f64).clamp(1.5, 15.0);
+                c.layout.room = c.layout.room.normalized();
                 c.layout.clamp_into_room();
                 c.run_analyze();
                 let mut patch = prepare_full_patch(&mut c, true);
@@ -2989,7 +3702,9 @@ fn connect_callbacks(ui: &AppWindow, ctrl: &Rc<RefCell<Controller>>) {
                     Some(dims)
                         if (dims.width - c.layout.room.width).abs() < 1e-4
                             && (dims.length - c.layout.room.length).abs() < 1e-4
-                            && (dims.height - c.layout.room.height).abs() < 1e-4 =>
+                            && (dims.height - c.layout.room.height).abs() < 1e-4
+                            && dims.ceiling == c.layout.room.ceiling
+                            && dims.footprint == c.layout.room.footprint =>
                     {
                         let mut patch = UiPatch::empty();
                         patch.room = Some(c.layout.room);
@@ -3020,6 +3735,272 @@ fn connect_callbacks(ui: &AppWindow, ctrl: &Rc<RefCell<Controller>>) {
                 request_heatmap(&ctrl, false, true);
                 schedule_save(&ctrl);
             }
+        });
+    }
+
+    // ---- ceiling-changed ----
+    {
+        let weak = Rc::downgrade(ctrl);
+        p.on_ceiling_changed(move |kind, dir, high_text| {
+            let Some(ctrl) = weak.upgrade() else { return };
+            let cur = ctrl.borrow().layout.room;
+            let parsed = apply_ceiling_edit(cur, kind, dir, high_text.as_str());
+            let (ui, patch, changed) = {
+                let mut c = ctrl.borrow_mut();
+                match parsed {
+                    None => {
+                        let mut patch = UiPatch::empty();
+                        patch.room = Some(c.layout.room);
+                        (c.ui.upgrade(), patch, false)
+                    }
+                    Some(dims) if dims == c.layout.room => {
+                        let mut patch = UiPatch::empty();
+                        patch.room = Some(c.layout.room);
+                        (c.ui.upgrade(), patch, false)
+                    }
+                    Some(dims) => {
+                        let opt_stopped = c.cancel_optimize();
+                        c.stop_move_animation();
+                        c.banner_tip = None;
+                        c.ghost_curve.clear();
+                        let prev = c.layout.clone();
+                        c.layout.room = dims;
+                        c.layout.clamp_into_room();
+                        c.push_undo_step(prev);
+                        c.run_analyze();
+                        let mut patch = prepare_full_patch(&mut c, true);
+                        if opt_stopped {
+                            patch.optimizing = Some(false);
+                        }
+                        (c.ui.upgrade(), patch, true)
+                    }
+                }
+            };
+            if let Some(ui) = ui {
+                patch.apply(&ui);
+            }
+            if changed {
+                request_heatmap(&ctrl, false, true);
+                schedule_save(&ctrl);
+            }
+        });
+    }
+
+    // ---- ceiling-angle-entered ----
+    {
+        let weak = Rc::downgrade(ctrl);
+        p.on_ceiling_angle_entered(move |angle_text| {
+            let Some(ctrl) = weak.upgrade() else { return };
+            let cur = ctrl.borrow().layout.room;
+            let parsed = parse_angle_deg(angle_text.as_str()).and_then(|deg| cur.with_slope_angle_deg(deg, 40.0));
+            let (ui, patch, changed) = {
+                let mut c = ctrl.borrow_mut();
+                match parsed {
+                    None => {
+                        let mut patch = UiPatch::empty();
+                        patch.room = Some(c.layout.room);
+                        (c.ui.upgrade(), patch, false)
+                    }
+                    Some(dims) if dims == c.layout.room => {
+                        let mut patch = UiPatch::empty();
+                        patch.room = Some(c.layout.room);
+                        (c.ui.upgrade(), patch, false)
+                    }
+                    Some(dims) => {
+                        let opt_stopped = c.cancel_optimize();
+                        c.stop_move_animation();
+                        c.banner_tip = None;
+                        c.ghost_curve.clear();
+                        let prev = c.layout.clone();
+                        c.layout.room = dims;
+                        c.layout.clamp_into_room();
+                        c.push_undo_step(prev);
+                        c.run_analyze();
+                        let mut patch = prepare_full_patch(&mut c, true);
+                        if opt_stopped {
+                            patch.optimizing = Some(false);
+                        }
+                        (c.ui.upgrade(), patch, true)
+                    }
+                }
+            };
+            if let Some(ui) = ui {
+                patch.apply(&ui);
+            }
+            if changed {
+                request_heatmap(&ctrl, false, true);
+                schedule_save(&ctrl);
+            }
+        });
+    }
+
+    // ---- ceiling-run-entered (4-way Attic slope run) ----
+    {
+        let weak = Rc::downgrade(ctrl);
+        p.on_ceiling_run_entered(move |run_text| {
+            let Some(ctrl) = weak.upgrade() else { return };
+            let cur = ctrl.borrow().layout.room;
+            let (cur_run, _, _) = ceiling_run_state(cur);
+            let max_run = 0.5 * cur.width.min(cur.length);
+            let parsed =
+                parse_len(run_text.as_str(), cur_run, 0.05, max_run).and_then(|r| cur.with_double_gable_run(r));
+            let (ui, patch, changed) = {
+                let mut c = ctrl.borrow_mut();
+                match parsed {
+                    None => {
+                        let mut patch = UiPatch::empty();
+                        patch.room = Some(c.layout.room);
+                        (c.ui.upgrade(), patch, false)
+                    }
+                    Some(dims) if dims == c.layout.room => {
+                        let mut patch = UiPatch::empty();
+                        patch.room = Some(c.layout.room);
+                        (c.ui.upgrade(), patch, false)
+                    }
+                    Some(dims) => {
+                        let opt_stopped = c.cancel_optimize();
+                        c.stop_move_animation();
+                        c.banner_tip = None;
+                        c.ghost_curve.clear();
+                        let prev = c.layout.clone();
+                        c.layout.room = dims;
+                        c.layout.clamp_into_room();
+                        c.push_undo_step(prev);
+                        c.run_analyze();
+                        let mut patch = prepare_full_patch(&mut c, true);
+                        if opt_stopped {
+                            patch.optimizing = Some(false);
+                        }
+                        (c.ui.upgrade(), patch, true)
+                    }
+                }
+            };
+            if let Some(ui) = ui {
+                patch.apply(&ui);
+            }
+            if changed {
+                request_heatmap(&ctrl, false, true);
+                schedule_save(&ctrl);
+            }
+        });
+    }
+
+    // ---- shape-changed (Rect / L-Shape / U-Shape, corner/side, cutout dims) ----
+    {
+        let weak = Rc::downgrade(ctrl);
+        p.on_shape_changed(move |kind, orient, cw_text, cl_text| {
+            let Some(ctrl) = weak.upgrade() else { return };
+            let cur = ctrl.borrow().layout.room;
+            let parsed = apply_shape_edit(cur, kind, orient, cw_text.as_str(), cl_text.as_str());
+            let (ui, patch, changed) = {
+                let mut c = ctrl.borrow_mut();
+                match parsed {
+                    None => {
+                        let mut patch = UiPatch::empty();
+                        patch.room = Some(c.layout.room);
+                        (c.ui.upgrade(), patch, false)
+                    }
+                    Some(dims) if dims == c.layout.room => {
+                        let mut patch = UiPatch::empty();
+                        patch.room = Some(c.layout.room);
+                        (c.ui.upgrade(), patch, false)
+                    }
+                    Some(dims) => {
+                        let opt_stopped = c.cancel_optimize();
+                        c.stop_move_animation();
+                        c.banner_tip = None;
+                        c.ghost_curve.clear();
+                        let prev = c.layout.clone();
+                        c.layout.room = dims;
+                        c.layout.clamp_into_room();
+                        c.push_undo_step(prev);
+                        c.run_analyze();
+                        let mut patch = prepare_full_patch(&mut c, true);
+                        if opt_stopped {
+                            patch.optimizing = Some(false);
+                        }
+                        (c.ui.upgrade(), patch, true)
+                    }
+                }
+            };
+            if let Some(ui) = ui {
+                patch.apply(&ui);
+            }
+            if changed {
+                request_heatmap(&ctrl, false, true);
+                schedule_save(&ctrl);
+            }
+        });
+    }
+
+    // ---- cutout-resized (live drag of L inner corner or U notch edges) ----
+    {
+        let weak = Rc::downgrade(ctrl);
+        p.on_cutout_resized(move |cw, cl, offset| {
+            let Some(ctrl) = weak.upgrade() else { return };
+            let (ui, patch, want_hm) = {
+                let mut c = ctrl.borrow_mut();
+                let Some(next_room) = apply_cutout_resize(c.layout.room, cw as f64, cl as f64, offset as f64) else {
+                    return;
+                };
+                if next_room == c.layout.room {
+                    return;
+                }
+                let opt_stopped = c.cancel_optimize();
+                c.stop_move_animation();
+                c.ghost_timer.stop();
+                if c.resize_start_layout.is_none() {
+                    c.resize_start_layout = Some(c.layout.clone());
+                    c.ghost_curve = c.current_curve.clone();
+                }
+                c.banner_tip = None;
+                c.layout.room = next_room;
+                c.layout.clamp_into_room();
+                c.run_analyze();
+                let mut patch = prepare_full_patch(&mut c, true);
+                if opt_stopped {
+                    patch.optimizing = Some(false);
+                }
+                let want_hm = c.map_mode != MAP_OFF;
+                (c.ui.upgrade(), patch, want_hm)
+            };
+            if let Some(ui) = ui {
+                patch.apply(&ui);
+            }
+            if want_hm {
+                request_heatmap(&ctrl, true, false);
+            } else {
+                request_acoustics(&ctrl);
+            }
+        });
+    }
+
+    // ---- cutout-resize-done ----
+    {
+        let weak = Rc::downgrade(ctrl);
+        p.on_cutout_resize_done(move || {
+            let Some(ctrl) = weak.upgrade() else { return };
+            let (ui, patch, changed) = {
+                let mut c = ctrl.borrow_mut();
+                let start = c.resize_start_layout.take();
+                let changed = start.as_ref().is_some_and(|s| *s != c.layout);
+                if let Some(prev) = start {
+                    if changed {
+                        c.push_undo_step(prev);
+                    }
+                }
+                let mut patch = UiPatch::empty();
+                patch.history = Some((c.undo.can_undo(), c.undo.can_redo()));
+                (c.ui.upgrade(), patch, changed)
+            };
+            if let Some(ui) = ui {
+                patch.apply(&ui);
+            }
+            if changed {
+                request_heatmap(&ctrl, false, true);
+                schedule_save(&ctrl);
+            }
+            schedule_ghost_clear(&ctrl, GHOST_CLEAR_MS);
         });
     }
 
@@ -3093,13 +4074,15 @@ fn connect_callbacks(ui: &AppWindow, ctrl: &Rc<RefCell<Controller>>) {
                         None => return false,
                     }
                 };
+                let max_z = room.ceiling_height_at(cur.x, cur.y);
                 let parsed = (
                     parse_len(&x, cur.x, 0.0, room.width),
                     parse_len(&y, cur.y, 0.0, room.length),
-                    parse_len(&z, cur.z, 0.0, room.height),
+                    parse_len(&z, cur.z, 0.0, room.max_height().max(max_z)),
                 );
                 let (Some(nx), Some(ny), Some(nz)) = parsed else { return false };
-                let nz = nz.clamp(WALL_MARGIN_M, (room.height - WALL_MARGIN_M).max(WALL_MARGIN_M));
+                let ceil_at = room.ceiling_height_at(nx, ny);
+                let nz = nz.clamp(WALL_MARGIN_M, (ceil_at - WALL_MARGIN_M).max(WALL_MARGIN_M));
                 let before = c.layout.clone();
                 if nx != cur.x || ny != cur.y {
                     apply_item_move(&mut c.layout, idx, nx, ny, mirror);
@@ -3156,7 +4139,7 @@ fn connect_callbacks(ui: &AppWindow, ctrl: &Rc<RefCell<Controller>>) {
                 let Some(i) = c.selected.filter(|&i| i > 0) else { return false };
                 let Some(sp) = c.layout.speakers.get(i - 1).filter(|sp| sp.is_tower()) else { return false };
                 let cur = sp.bass_z();
-                let top = (c.layout.room.height - WALL_MARGIN_M).max(WALL_MARGIN_M);
+                let top = (c.layout.room.ceiling_height_at(sp.pos.x, sp.pos.y) - WALL_MARGIN_M).max(WALL_MARGIN_M);
                 let Some(z) = parse_len(&text, cur, 0.05, top) else { return false };
                 if z == cur {
                     return false;
@@ -3183,7 +4166,8 @@ fn connect_callbacks(ui: &AppWindow, ctrl: &Rc<RefCell<Controller>>) {
                 }
                 let (lo, hi) = sph_core::planner::OBJECT_HEIGHT_RANGE_M;
                 let cur = o.height();
-                let Some(h) = parse_len(&text, cur, lo, hi.min(c.layout.room.height)) else { return false };
+                let max_h = c.layout.room.min_ceiling_over_rect(o.x, o.y, o.x + o.w, o.y + o.d);
+                let Some(h) = parse_len(&text, cur, lo, hi.min(max_h)) else { return false };
                 if (h - cur).abs() < 1e-9 {
                     return false;
                 }
@@ -3456,6 +4440,7 @@ fn connect_callbacks(ui: &AppWindow, ctrl: &Rc<RefCell<Controller>>) {
             let pg = ui.global::<Planner>();
             let mirror_lock = pg.get_mirror_lock();
             let show_reflections = pg.get_show_reflections();
+            let show_ceiling = pg.get_show_ceiling();
             let area = pg.get_area_index().clamp(0, 2) as u8;
             let eq = EqPlan::from_index(pg.get_eq_index().clamp(0, 2));
             let live = pg.get_liveliness_index();
@@ -3473,6 +4458,7 @@ fn connect_callbacks(ui: &AppWindow, ctrl: &Rc<RefCell<Controller>>) {
                 let mirror_changed = c.mirror_lock != mirror_lock;
                 c.mirror_lock = mirror_lock;
                 c.show_reflections = show_reflections;
+                c.show_ceiling = show_ceiling;
                 c.layout.area = area;
                 c.layout.eq = eq;
                 c.layout.rt60_s = rt60;
@@ -3692,7 +4678,7 @@ mod tests {
 
     fn sample_layout() -> Layout {
         Layout {
-            room: RoomDims { width: 4.5, length: 6.0, height: 2.6 },
+            room: RoomDims::new(4.5, 6.0, 2.6),
             seat: Point3::new(2.25, 3.7, 1.1),
             seat_pinned: false,
             speakers: vec![
@@ -3840,6 +4826,23 @@ mod tests {
         assert_eq!((p0.r, p0.g, p0.b), FREQ_HI);
         assert_eq!((ph.r, ph.g, ph.b), FREQ_LO);
         assert!(p0.a > 100 && ph.a > 100);
+
+        // Outgoing travelling wave P(x) = e^{-j k x} (phase = -π/2 at cell 1): at t = T/4 (θ = π/2),
+        // cos(phase + θ) = cos(0) = +1 (crest advances outward in +x, not backward into the source).
+        let hm_travel = Heatmap {
+            kind: MapKind::Frequency { hz: 50.0 },
+            nx: 4,
+            ny: 4,
+            values: vec![6.0; 16],
+            phase: Some(vec![-std::f64::consts::FRAC_PI_2; 16]),
+            best: None,
+            current: None,
+        };
+        let field_t = render_heatmap(&hm_travel, false).wave.unwrap();
+        let f_qtr = render_wave_frame(&field_t, WAVE_CYCLE_S * 0.25, false);
+        let pq = f_qtr.as_slice()[f_qtr.as_slice().len() / 2];
+        assert_eq!((pq.r, pq.g, pq.b), FREQ_HI);
+        assert!(pq.a > 100);
     }
 
     #[test]
@@ -3953,12 +4956,16 @@ mod tests {
 
     #[test]
     fn parse_dims_keeps_untouched_fields_exact_and_layout_files_round_trip() {
-        let cur = RoomDims { width: 4.4987, length: 6.0, height: 2.6 };
+        let cur = RoomDims::new(4.4987, 6.0, 2.6);
         units::set_imperial(false);
-        assert_eq!(
-            parse_room_dims("4.50", " 6.5 m ", "2,6", cur),
-            Some(RoomDims { width: 4.4987, length: 6.5, height: 2.6 })
-        );
+        assert_eq!(parse_room_dims("4.50", " 6.5 m ", "2,6", cur), Some(RoomDims::new(4.4987, 6.5, 2.6)));
+        // Ceiling toggle + sloped/gable edits keep room valid and normalize.
+        let sloped = apply_ceiling_edit(cur, 1, SlopeWall::Back.index() as i32, "3.4").unwrap();
+        assert!(!sloped.is_flat() && room_summary(sloped).contains("sloped"));
+        let gable = apply_ceiling_edit(sloped, 2, RidgeAxis::FrontToBack.index() as i32, "3.6").unwrap();
+        assert!(matches!(gable.ceiling, Ceiling::Gable { .. }) && room_summary(gable).contains("gable"));
+        let flat = apply_ceiling_edit(gable, 0, 0, "").unwrap();
+        assert!(flat.is_flat());
         assert_eq!(parse_room_dims("0.5", "6.0", "2.6", cur), None);
         assert_eq!(parse_room_dims("abc", "6.0", "2.6", cur), None);
 
@@ -3984,6 +4991,7 @@ mod tests {
             map_freq: 63.5,
             mirror_lock: false,
             show_reflections: true,
+            show_ceiling: true,
             area_index: 2,
             eq_index: 1,
             show_intro: false,
@@ -3997,7 +5005,7 @@ mod tests {
     #[test]
     fn near_suggestion_picks_best_within_radius() {
         // 10×10 grid in a 5×5 m room (0.5 m cells).
-        let room = RoomDims { width: 5.0, length: 5.0, height: 2.5 };
+        let room = RoomDims::new(5.0, 5.0, 2.5);
         let mut values = vec![0.60; 100];
         // Cell (5, 5) centre = (2.75, 2.75) is 0.5 m from (2.25, 2.75), +10 pts better.
         values[5 * 10 + 5] = 0.70;
@@ -4163,6 +5171,7 @@ mod tests {
             map_freq: 52.0,
             mirror_lock: true,
             show_reflections: false,
+            show_ceiling: false,
             area_index: 1,
             eq_index: 2,
             show_intro: false,
@@ -4205,5 +5214,119 @@ mod tests {
                 assert!(dt < Duration::from_millis(50), "wave frame took {dt:?}");
             }
         }
+    }
+
+    #[test]
+    fn ceiling_angle_parsing_contours_and_descriptions() {
+        units::set_imperial(false);
+        assert_eq!(parse_angle_deg("13.1"), Some(13.1));
+        assert_eq!(parse_angle_deg(" 22,5° "), Some(22.5));
+        assert_eq!(parse_angle_deg("30 deg"), Some(30.0));
+        assert_eq!(parse_angle_deg("-1"), None);
+        assert_eq!(parse_angle_deg("80"), None);
+        assert_eq!(parse_angle_deg("nope"), None);
+
+        let flat = RoomDims::new(4.5, 6.0, 2.6);
+        assert!(build_ceiling_contours(flat).is_empty());
+        assert_eq!(ceiling_low_zone_frac(flat), 0.0);
+
+        // Slanted attic: 1.4 m at Front wall → 3.4 m at Back wall (6 m long).
+        let sl = RoomDims::slanted(4.5, 6.0, 1.4, 3.4, SlopeWall::Back);
+        assert!((ceiling_low_zone_frac(sl) - 0.3).abs() < 1e-4);
+        let contours = build_ceiling_contours(sl);
+        assert!(!contours.is_empty());
+        assert!(contours.iter().any(|c| c.low_headroom && c.label.contains("headroom")));
+        let desc = ceiling_descriptions(sl);
+        assert!(desc.measure_hint.contains("Front") && desc.measure_hint.contains("Back"));
+        assert!(desc.pitch_tip.contains("grade") && desc.pitch_tip.contains(":12"));
+
+        // Symmetric gable produces pairs of mirrored contours on both sides of the ridge.
+        let gb = RoomDims::gable(5.0, 6.0, 1.5, 3.5, RidgeAxis::FrontToBack);
+        let gcontours = build_ceiling_contours(gb);
+        assert!(gcontours.len() >= 2 && gcontours.len().is_multiple_of(2));
+        assert!(gcontours.iter().any(|c| c.low_headroom));
+
+        // Selection card shows overhead ceiling height in non-flat rooms.
+        let mut l = sample_layout();
+        l.room = sl;
+        let a = analyze(&l);
+        let seat_card = build_selection_card(&l, &a, Some(0));
+        assert!(seat_card.detail.contains("Ceiling above ears:"));
+        let sp_card = build_selection_card(&l, &a, Some(1));
+        assert!(sp_card.detail.contains("Ceiling above:"));
+    }
+
+    #[test]
+    fn l_u_shapes_and_attic_ui_helpers_and_persistence() {
+        units::set_imperial(false);
+        let base = RoomDims::new(5.0, 6.0, 2.6);
+
+        // Switch Rect -> L-Shape -> U-Shape -> Rect while keeping ceiling intact.
+        let attic = apply_ceiling_edit(base, 3, 0, "2.8").unwrap();
+        assert!(matches!(attic.ceiling, Ceiling::DoubleGable { .. }));
+        assert!(room_summary(attic).contains("attic"));
+        let acontours = build_ceiling_contours(attic);
+        assert!(acontours.len() >= 4 && acontours.len().is_multiple_of(4));
+        assert!(ceiling_descriptions(attic).measure_hint.contains("4-way gable"));
+
+        let l_attic = apply_shape_edit(attic, 1, CutoutCorner::BackRight.index() as i32, "", "").unwrap();
+        assert!(matches!(l_attic.footprint, Footprint::LShape { .. }));
+        assert!(matches!(l_attic.ceiling, Ceiling::DoubleGable { .. }));
+        assert!(room_summary(l_attic).starts_with("L-shape"));
+        assert!(room_summary(l_attic).contains("attic"));
+
+        let l_resized = apply_cutout_resize(l_attic, 1.8, 2.2, 0.0).unwrap();
+        assert_eq!(shape_ui_state(l_resized).0, 1);
+        assert!((shape_ui_state(l_resized).2 - 1.8).abs() < 1e-9);
+        assert!((shape_ui_state(l_resized).3 - 2.2).abs() < 1e-9);
+
+        let u_attic = apply_shape_edit(l_resized, 2, SlopeWall::Back.index() as i32, "", "").unwrap();
+        assert!(matches!(u_attic.footprint, Footprint::UShape { .. }));
+        assert!(matches!(u_attic.ceiling, Ceiling::DoubleGable { .. }));
+        assert!(room_summary(u_attic).starts_with("U-shape"));
+
+        // Dragging an item into the cutout clamps smoothly inside the U-shape.
+        let mut lay = Layout::preset(u_attic, LayoutPreset::Stereo);
+        apply_item_move(&mut lay, 0, 2.5, 5.6, true);
+        assert!(u_attic.contains_xy(lay.seat.x, lay.seat.y));
+
+        // JSON persistence round-trips both L/U footprint and DoubleGable ceiling.
+        let saved = SavedPlanner { layout: lay.clone(), ..SavedPlanner::default() };
+        let json = serde_json::to_string_pretty(&saved).unwrap();
+        let mut back: SavedPlanner = serde_json::from_str(&json).unwrap();
+        back.sanitize();
+        assert_eq!(back.layout.room, u_attic);
+    }
+
+    #[test]
+    fn occluded_speaker_shows_blocked_score_detail_and_red_guide() {
+        units::set_imperial(false);
+        let u_room = RoomDims::new(3.8, 3.8, 2.5).with_footprint(Footprint::UShape {
+            side: SlopeWall::Front,
+            notch_width: 1.4,
+            notch_depth: 1.4,
+            notch_offset: 0.0,
+        });
+        let mut lay = Layout::preset(u_room, LayoutPreset::Stereo);
+        lay.seat = Point3::new(0.45, 1.9, 1.1);
+        lay.speakers[0].pos = Point3::new(3.2, 0.25, 1.0);
+        lay.speakers[1].pos = Point3::new(3.2, 3.55, 1.0);
+
+        let a = analyze(&lay);
+        let rows = build_scores(&lay, &a);
+        let img = rows.iter().find(|r| r.label == "Stereo image").unwrap();
+        assert_eq!(img.value, 0.0);
+        assert!(img.detail.contains("Left blocked by wall"), "got detail: {}", img.detail);
+
+        let (guides, _, _) = build_guides_and_markers(&lay, &a, None, true, None);
+        let red = color_rgb(QUALITY_LO);
+        assert!(
+            guides.iter().any(|g| g.kind == 1 && g.color == red && g.label.contains("blocked")),
+            "blocked L leg must be red with blocked label"
+        );
+        assert!(
+            guides.iter().any(|g| g.kind == 1 && g.color != red && !g.label.contains("blocked")),
+            "unblocked R leg should not be marked blocked"
+        );
     }
 }

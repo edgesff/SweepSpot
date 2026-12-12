@@ -12,8 +12,9 @@ out where their own damping makes them overlap. Until the simulation has run, th
 *Room sound* setting stands in for T. The transition is gradual, so read f_S as the middle of a
 band roughly an octave wide.
 
-Everything here is a planning model. It is accurate to a few dB in a rectangular room with
-reasonably even absorption. Measure the result (the *Measure* tab) before trusting fine detail.
+Everything here is a planning model. It is accurate to a few dB in rooms with reasonably even
+absorption — rectangular, L-shaped or U-shaped, with flat, sloped, gable or 4-way attic ceilings.
+Measure the result (the *Measure* tab) before trusting fine detail.
 
 ## Bass: modal model (`room.rs`, `planner.rs`)
 
@@ -27,6 +28,27 @@ The 4π normalisation makes a source with a flat free-field response read 1/r (K
 *Room Acoustics*, ch. 3). Modes are summed up to 320 Hz and evaluated up to 250 Hz. A check
 against a sum to 1.5 kHz showed truncation errors below 0.8 dB on the 1/6-octave curves,
 so the cut-off is not a source of error worth paying for.
+
+**Sloped, gable and 4-way attic ceilings (`modal2d.rs`, `modal_fem.rs`).**
+- When the ceiling slopes along one horizontal axis (single-slope / shed roof, or symmetric gable /
+  cathedral roof) on a rectangular floor, the 3D Helmholtz equation stays separable along the flat
+  horizontal axis. The 2D rigid-wall Neumann eigenmodes of the trapezoidal (or symmetry-split
+  half-gable) cross-section are solved once via mapped Legendre-polynomial Rayleigh–Ritz and
+  combined with the 1D cosine modes along the flat axis.
+- When all four outer walls slope inward toward a central flat deck (4-way gable / attic ceiling) on
+  a rectangular floor, the 3D Helmholtz equation is solved directly using symmetry-reduced 4-sector
+  (`Even/Odd_x × Even/Odd_y`) mapped Legendre Rayleigh–Ritz with exact piecewise-smooth quadrature
+  split along the diagonal hip creases and flat-deck seams.
+
+**L-shaped and U-shaped rooms (`modal_fem.rs`).** Non-rectangular floor plans break Cartesian
+separability in `(x, y)` and introduce re-entrant 270° inner corners with singular velocity fields.
+The 2D Neumann Helmholtz eigenproblem on the exact L- or U-shaped polygon is solved once via a
+conformal biquadratic ($Q_2$) finite-element mesh with graded refinement around the inner corners
+and a banded-Cholesky Shift-and-Invert Lanczos eigensolver. With a flat ceiling, these 2D floor
+modes combine analytically with vertical cosines `cos(n_z π z / H)`. When an L- or U-shaped floor
+is combined with any sloped, gable, or 4-way attic ceiling, the 2D floor eigenmodes are coupled with
+mapped vertical Legendre polynomials `P_r(2z/h(x,y) − 1)` into a full 3D hybrid eigensystem. All
+solvers compute per-mode damping from the exact surface-to-volume boundary integral.
 
 **Per-mode damping.** Each mode loses energy where its pressure meets an absorbing surface. For
 absorption spread over the boundaries, first-order perturbation of the rigid-wall modes gives
@@ -93,7 +115,9 @@ notch frequency.
 Left and right should span 60° at the seat (±30°, ITU-R BS.775 / BS.1116), at equal distances.
 The planner scores ±1 cm as perfect and ±15 cm as no credit: 1 cm is about 29 µs of arrival
 difference, while about 1 ms pulls the image fully to the earlier speaker. Their side-wall gaps
-should also be equal. A seat far off the centre line collapses the image score.
+should also be equal. A seat far off the centre line collapses the image score. Both speakers must
+also have an unobstructed direct path to the seat: a room wall (L/U-shaped notch) or tall furniture
+blocking direct line of sight collapses the stereo image and penalises the overall placement score.
 
 ## Early reflections
 
@@ -117,18 +141,22 @@ layout is close to meaningless, so this is information, not a score.)
 
 ## Above the bass: 3D acoustics (`acoustics.rs`)
 
-Image sources off every surface and every piece of furniture give the first reflections.
-Stochastic ray tracing with Lambert scattering and ISO 9613-1 air absorption gives the
-energy–time curve per octave, and from it T20, EDT, C50, C80 and the direct-to-reverberant
-ratio. Diffraction of the direct sound over furniture uses Maekawa's barrier formula. The
+Image sources off every bounded outer and inner wall segment, floor, ceiling facet (including all
+five facets of a 4-way attic ceiling) and every piece of furniture give the first reflections, with
+non-convex visibility tests so inner L/U corners occlude impossible reflections. Stochastic ray
+tracing with Lambert scattering and ISO 9613-1 air absorption gives the energy–time curve per
+octave, and from it T20, EDT, C50, C80 and the direct-to-reverberant ratio. Diffraction of the
+direct sound over furniture or around inner L/U room corners uses Maekawa's barrier formula. The
 target reverberation time is BS.1116 / EBU Tech 3276's Tm = 0.25·(V/100 m³)^⅓ (mean of
 200 Hz–4 kHz). Its lower limit is the standard's −0.05 s tolerance; the upper limit is relaxed
 to 2·Tm (at least 0.4 s) for living rooms.
 
 ## Known limits
 
-- Rectangular rooms with rigid, locally reacting walls; openings, alcoves and sloped ceilings
-  are not modelled. Lightweight walls leak bass, which reads as more damping.
+- Rectangular, L-shaped and U-shaped footprints with flat, single-slope, symmetric gable or 4-way
+  attic (hipped-to-flat) ceilings and rigid, locally reacting walls; curved walls, open stairwells
+  and coupled adjacent rooms are not modelled. Lightweight walls or rafters leak bass, which reads
+  as more damping.
 - Speakers are point sources below 300 Hz; the boundary model ignores the cabinet's own
   diffraction (baffle step) and assumes the woofer sits at the front baffle.
 - Furniture does not change the bass model (wavelengths of metres).

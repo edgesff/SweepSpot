@@ -31,21 +31,19 @@ pub struct SpeakerChange {
     pub unchanged: bool,
 }
 
-fn compare_grid() -> Vec<f64> {
-    log_grid(100.0, 10_000.0, 120)
-}
-
-/// Compare one channel's response in two runs. `None` if either run lacks it.
-pub fn compare_channel(
+/// Compare one channel's response in two runs over `f_lo..=f_hi` Hz. `None` if either lacks it.
+pub fn compare_channel_band(
     old: &Measurement,
     old_cal: Option<&Calibration>,
     new: &Measurement,
     new_cal: Option<&Calibration>,
     channel: usize,
+    f_lo: f64,
+    f_hi: f64,
 ) -> Option<SpeakerChange> {
     let a = old.capture(channel)?;
     let b = new.capture(channel)?;
-    let g = compare_grid();
+    let g = log_grid(f_lo, f_hi, 120);
     let ya = Spectrum::from_ir(&a.ir, old.fs, 32_768).smoothed_db(&g, 6.0, old_cal);
     let yb = Spectrum::from_ir(&b.ir, new.fs, 32_768).smoothed_db(&g, 6.0, new_cal);
     let d: Vec<f64> = yb.iter().zip(&ya).map(|(b, a)| b - a).collect();
@@ -57,6 +55,17 @@ pub fn compare_channel(
         level_diff_db: mean,
         unchanged: rms < SAME_RMS_DB && mean.abs() < SAME_LEVEL_DB,
     })
+}
+
+/// Compare one channel's response in two runs (100 Hz–10 kHz). `None` if either run lacks it.
+pub fn compare_channel(
+    old: &Measurement,
+    old_cal: Option<&Calibration>,
+    new: &Measurement,
+    new_cal: Option<&Calibration>,
+    channel: usize,
+) -> Option<SpeakerChange> {
+    compare_channel_band(old, old_cal, new, new_cal, channel, 100.0, 10_000.0)
 }
 
 /// What the comparison of two consecutive runs says.
@@ -88,9 +97,31 @@ pub fn link(
     subs: &[usize],
     speed_of_sound: f64,
 ) -> Link {
+    link_with_min_hz(old, old_cal, new, new_cal, declared_moved, subs, speed_of_sound, 100.0)
+}
+
+/// Like [`link`], but compares non-subwoofer channels starting at `min_main_hz` (e.g. `250.0` Hz
+/// in combined stereo 2.1 mode so moving a shared subwoofer never disturbs the mains' anchor
+/// check). Subwoofer channels are compared in their own passband (`25–120 Hz`).
+#[allow(clippy::too_many_arguments)]
+pub fn link_with_min_hz(
+    old: &Measurement,
+    old_cal: Option<&Calibration>,
+    new: &Measurement,
+    new_cal: Option<&Calibration>,
+    declared_moved: &[usize],
+    subs: &[usize],
+    speed_of_sound: f64,
+    min_main_hz: f64,
+) -> Link {
     let channels: Vec<usize> = new.speakers.iter().map(|s| s.channel).filter(|c| old.capture(*c).is_some()).collect();
-    let changes: Vec<SpeakerChange> =
-        channels.iter().filter_map(|&c| compare_channel(old, old_cal, new, new_cal, c)).collect();
+    let changes: Vec<SpeakerChange> = channels
+        .iter()
+        .filter_map(|&c| {
+            let (lo, hi) = if subs.contains(&c) { (25.0, 120.0) } else { (min_main_hz.clamp(50.0, 1_000.0), 10_000.0) };
+            compare_channel_band(old, old_cal, new, new_cal, c, lo, hi)
+        })
+        .collect();
     let still: Vec<&SpeakerChange> = changes.iter().filter(|c| !declared_moved.contains(&c.channel)).collect();
     let mic_moved_suspected = !still.is_empty() && still.iter().all(|c| !c.unchanged);
     let changed_unexpectedly = if mic_moved_suspected {

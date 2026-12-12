@@ -13,10 +13,10 @@ import { Button, ComboBox, LineEdit, Slider, ScrollView, Palette, AboutSlint } f
 import { ResponsePlot, Curve, AxisTick, LegendItem } from "plot.slint";
 import { TitleBar } from "titlebar.slint";
 import { RoomPlanner } from "room_planner.slint";
-import { Planner, PlannerItem, PlannerGuide, PlannerMarker, PlannerScore, PlannerTip, PlannerMode, PlannerBand, PlannerReflection } from "planner_api.slint";
-import { Theme, Tip, TipArea, InfoTip, TipBubble, AppMark, Card, Overline, Badge, Crown, Delta, Segmented, ScoreRing, ScoreBar, HintLine, LevelMeter, SpeakerToggle, StepHeader, GhostButton, IconButton, BigButton } from "widgets.slint";
+import { Planner, PlannerItem, PlannerGuide, PlannerMarker, PlannerScore, PlannerTip, PlannerMode, PlannerBand, PlannerReflection, PlannerCeilingContour } from "planner_api.slint";
+import { Theme, Tip, TipArea, InfoTip, TipBubble, AppMark, Card, Overline, Badge, Crown, Delta, Segmented, ScoreRing, ScoreBar, HintLine, LevelMeter, SpeakerToggle, StepHeader, GhostButton, IconButton, BigButton, CeilingDiagram, RoomShapeDiagram } from "widgets.slint";
 
-export { Curve, AxisTick, LegendItem, Tip, Planner, PlannerItem, PlannerGuide, PlannerMarker, PlannerScore, PlannerTip, PlannerMode, PlannerBand, PlannerReflection }
+export { Curve, AxisTick, LegendItem, Tip, Planner, PlannerItem, PlannerGuide, PlannerMarker, PlannerScore, PlannerTip, PlannerMode, PlannerBand, PlannerReflection, PlannerCeilingContour }
 
 export struct SpeakerItem {
     name: string,
@@ -98,6 +98,89 @@ export struct BestPick {
     position: string,
     index: int,
     score: float,
+}
+
+export struct CrossoverOption {
+    freq-label: string,
+    rough-label: string,
+    score: float,
+    tag: string,
+    // 0 none, 1 best (green), 2 active (accent), 3 caution (amber)
+    tag-kind: int,
+    is-active: bool,
+    is-recommended: bool,
+    has-caution: bool,
+    settings-index: int,
+    tip: string,
+}
+
+// One clickable frequency option in the crossover recommendation strip.
+component CrossoverTile inherits Rectangle {
+    in property <CrossoverOption> opt;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    horizontal-stretch: 1;
+    min-width: 0px;
+    border-radius: 7px;
+    background: root.opt.is-active
+        ? Theme.accent-soft
+        : (touch.has-hover && root.enabled ? Theme.card-hover : Theme.card);
+    border-width: root.opt.is-active ? 1.5px : (root.opt.is-recommended ? 1.2px : 1px);
+    border-color: root.opt.is-active
+        ? Theme.accent
+        : (root.opt.is-recommended ? Theme.green : (touch.has-hover && root.enabled ? Theme.line-strong : Theme.line));
+    opacity: !root.enabled ? 0.6 : (root.opt.has-caution && !root.opt.is-active ? 0.78 : 1.0);
+    animate background, border-color { duration: 120ms; }
+
+    VerticalLayout {
+        padding-top: 6px;
+        padding-bottom: 5px;
+        padding-left: 3px;
+        padding-right: 3px;
+        spacing: 1px;
+        alignment: center;
+
+        Text {
+            text: root.opt.freq-label;
+            font-size: 11.5px;
+            font-weight: (root.opt.is-active || root.opt.is-recommended) ? 750 : 600;
+            color: root.opt.is-active ? Theme.accent : Theme.text;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            text: root.opt.rough-label;
+            font-size: 10px;
+            color: Theme.muted;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            text: root.opt.tag != "" ? root.opt.tag : (Math.round(root.opt.score) + " pts");
+            font-size: 9.5px;
+            font-weight: root.opt.tag != "" ? 700 : 500;
+            color: root.opt.tag-kind == 1
+                ? Theme.green
+                : root.opt.tag-kind == 2
+                    ? Theme.accent
+                    : root.opt.tag-kind == 3
+                        ? Theme.amber
+                        : Theme.faint;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    touch := TipArea {
+        tip: root.opt.tip;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            if (root.enabled) {
+                root.clicked();
+            }
+        }
+    }
 }
 
 component SecondaryButton inherits Rectangle {
@@ -655,18 +738,32 @@ component GraphOptions inherits HorizontalLayout {
     }
 }
 
-// A small labelled number field (room size).
+// A small labelled number field (room size or ceiling angle).
 component SizeField inherits HorizontalLayout {
     in property <string> label;
     in-out property <string> text;
+    in property <string> unit: "m";
+    in property <color> dot: transparent;
     callback accepted();
     spacing: 4px;
-    Text {
-        text: root.label;
-        width: 46px;
-        font-size: 12px;
-        color: Theme.muted;
-        vertical-alignment: center;
+    HorizontalLayout {
+        width: 52px;
+        spacing: 4px;
+        if root.dot != transparent: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
+                background: root.dot;
+            }
+        }
+        Text {
+            text: root.label;
+            font-size: 11.5px;
+            color: Theme.muted;
+            vertical-alignment: center;
+        }
     }
     LineEdit {
         horizontal-stretch: 1;
@@ -675,7 +772,7 @@ component SizeField inherits HorizontalLayout {
         accepted => { root.accepted(); }
     }
     Text {
-        text: "m";
+        text: root.unit;
         font-size: 12px;
         color: Theme.muted;
         vertical-alignment: center;
@@ -689,6 +786,29 @@ component RoomView inherits HorizontalLayout {
     in-out property <string> room-w;
     in-out property <string> room-l;
     in-out property <string> room-h;
+    in-out property <string> room-h-high;
+    in property <float> room-h-lo-num: 2.6;
+    in property <float> room-h-hi-num: 2.6;
+    in property <int> room-ceiling-kind: 0;
+    in property <int> room-ceiling-dir: 1;
+    in-out property <string> room-ceiling-angle: "0.0";
+    in-out property <string> room-ceiling-run: "1.00";
+    in property <float> room-ceiling-flat-frac: 0.35;
+    in property <string> room-ceiling-angle-label;
+    in property <string> room-ceiling-span-label;
+    in property <string> room-ceiling-hint;
+    in-out property <bool> room-show-ceiling: true;
+    in property <int> room-shape-kind: 0;
+    in property <int> room-shape-orient: 3;
+    in-out property <string> room-cut-w: "1.80";
+    in-out property <string> room-cut-l: "2.40";
+    in property <float> room-w-num: 4.5;
+    in property <float> room-l-num: 6.0;
+    in property <float> room-cut-x0: 0;
+    in property <float> room-cut-y0: 0;
+    in property <float> room-cut-x1: 0;
+    in property <float> room-cut-y1: 0;
+    in property <string> room-shape-area-label;
     in property <bool> room-entered;
     in property <[string]> place-options;
     in-out property <int> place-index;
@@ -698,6 +818,11 @@ component RoomView inherits HorizontalLayout {
     in property <bool> room-busy;
     in property <[LegendItem]> room-legend;
     callback room-dims-edited(string, string, string);
+    callback room-shape-edited(int, int, string, string);
+    callback room-ceiling-edited(int, int, string);
+    callback room-ceiling-angle-edited(string);
+    callback room-ceiling-run-edited(string);
+    callback room-show-ceiling-toggled(bool);
     callback room-clicked(float, float);
     callback place-changed(int);
     callback map-changed(int);
@@ -734,6 +859,177 @@ component RoomView inherits HorizontalLayout {
                 }
             }
         }
+        // Toggleable top-down slope badges (LOW, HIGH/PEAK).
+        if root.room-ceiling-kind != 0 && root.room-show-ceiling: Rectangle {
+            x: img.x;
+            y: img.y;
+            width: img.width;
+            height: img.height;
+
+            // Sloped LOW badge.
+            if root.room-ceiling-kind == 1: Rectangle {
+                x: root.room-ceiling-dir == 3 ? 6px
+                    : root.room-ceiling-dir == 2 ? parent.width - self.width - 6px
+                    : (parent.width - self.width) / 2;
+                y: root.room-ceiling-dir == 1 ? 6px
+                    : root.room-ceiling-dir == 0 ? parent.height - self.height - 6px
+                    : (parent.height - self.height) / 2;
+                width: rlo-t.preferred-width + 10px;
+                height: 17px;
+                border-radius: 5px;
+                background: Theme.card.with-alpha(0.90);
+                border-width: 1px;
+                border-color: Theme.amber.with-alpha(0.75);
+                rlo-t := Text {
+                    text: "LOW " + root.room-h + " m";
+                    font-size: 9px;
+                    font-weight: 750;
+                    color: Theme.amber;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            // Sloped HIGH badge.
+            if root.room-ceiling-kind == 1: Rectangle {
+                x: root.room-ceiling-dir == 2 ? 6px
+                    : root.room-ceiling-dir == 3 ? parent.width - self.width - 6px
+                    : (parent.width - self.width) / 2;
+                y: root.room-ceiling-dir == 0 ? 6px
+                    : root.room-ceiling-dir == 1 ? parent.height - self.height - 6px
+                    : (parent.height - self.height) / 2;
+                width: rhi-t.preferred-width + 10px;
+                height: 17px;
+                border-radius: 5px;
+                background: Theme.card.with-alpha(0.90);
+                border-width: 1px;
+                border-color: Theme.accent.with-alpha(0.75);
+                rhi-t := Text {
+                    text: "HIGH " + root.room-h-high + " m";
+                    font-size: 9px;
+                    font-weight: 750;
+                    color: Theme.accent;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            // Gable PEAK badge on ridge + WALL badge on eave.
+            if root.room-ceiling-kind == 2: Rectangle {
+                x: root.room-ceiling-dir == 0 ? (parent.width - self.width) / 2 : 6px;
+                y: root.room-ceiling-dir == 0 ? 6px : (parent.height - self.height) / 2;
+                width: rpk-t.preferred-width + 10px;
+                height: 17px;
+                border-radius: 5px;
+                background: Theme.card.with-alpha(0.90);
+                border-width: 1px;
+                border-color: Theme.accent.with-alpha(0.75);
+                rpk-t := Text {
+                    text: "PEAK " + root.room-h-high + " m";
+                    font-size: 9px;
+                    font-weight: 750;
+                    color: Theme.accent;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            if root.room-ceiling-kind == 2: Rectangle {
+                x: root.room-ceiling-dir == 0 ? 6px : (parent.width - self.width) / 2;
+                y: root.room-ceiling-dir == 0 ? (parent.height - self.height) / 2 : 6px;
+                width: rev-t.preferred-width + 10px;
+                height: 17px;
+                border-radius: 5px;
+                background: Theme.card.with-alpha(0.90);
+                border-width: 1px;
+                border-color: Theme.amber.with-alpha(0.75);
+                rev-t := Text {
+                    text: "WALL " + root.room-h + " m";
+                    font-size: 9px;
+                    font-weight: 750;
+                    color: Theme.amber;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            // Attic (4-way gable) FLAT centre + WALL eave badges.
+            if root.room-ceiling-kind == 3: Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: rfl-t.preferred-width + 10px;
+                height: 17px;
+                border-radius: 5px;
+                background: Theme.card.with-alpha(0.90);
+                border-width: 1px;
+                border-color: Theme.accent.with-alpha(0.75);
+                rfl-t := Text {
+                    text: "FLAT " + root.room-h-high + " m";
+                    font-size: 9px;
+                    font-weight: 750;
+                    color: Theme.accent;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            if root.room-ceiling-kind == 3: Rectangle {
+                x: 6px;
+                y: (parent.height - self.height) / 2;
+                width: rae-t.preferred-width + 10px;
+                height: 17px;
+                border-radius: 5px;
+                background: Theme.card.with-alpha(0.90);
+                border-width: 1px;
+                border-color: Theme.amber.with-alpha(0.75);
+                rae-t := Text {
+                    text: "WALL " + root.room-h + " m";
+                    font-size: 9px;
+                    font-weight: 750;
+                    color: Theme.amber;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        // Floating ceiling slope overlay toggle pill on the room view.
+        if root.room-ceiling-kind != 0: Rectangle {
+            x: img.x + img.width - self.width - 6px;
+            y: img.y + 6px;
+            width: rv-sl-row.preferred-width;
+            height: 22px;
+            border-radius: 6px;
+            background: root.room-show-ceiling ? Theme.card.with-alpha(0.94) : Theme.sunken.with-alpha(0.90);
+            border-width: 1px;
+            border-color: root.room-show-ceiling ? Theme.accent.with-alpha(0.70) : Theme.line-strong;
+            rv-sl-row := HorizontalLayout {
+                padding-left: 7px;
+                padding-right: 7px;
+                spacing: 4px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 6px;
+                        height: 6px;
+                        border-radius: 3px;
+                        background: root.room-show-ceiling ? Theme.accent : Theme.faint;
+                    }
+                }
+                Text {
+                    text: (root.room-ceiling-kind == 3 ? "Attic" : root.room-ceiling-kind == 2 ? "Gable" : "Slope")
+                        + (root.room-ceiling-angle-label != "" ? " " + root.room-ceiling-angle-label : "");
+                    font-size: 10px;
+                    font-weight: 700;
+                    color: root.room-show-ceiling ? Theme.accent : Theme.muted;
+                    vertical-alignment: center;
+                }
+            }
+            TipArea {
+                tip: root.room-show-ceiling
+                    ? "Hide ceiling slope contours and height badges on the room map"
+                    : "Show ceiling slope contours and height badges on the room map";
+                mouse-cursor: pointer;
+                clicked => {
+                    root.room-show-ceiling = !root.room-show-ceiling;
+                    root.room-show-ceiling-toggled(root.room-show-ceiling);
+                }
+            }
+        }
         if root.room-busy: Rectangle {
             x: img.x + 8px;
             y: img.y + 8px;
@@ -765,7 +1061,7 @@ component RoomView inherits HorizontalLayout {
             VerticalLayout {
                 alignment: center;
                 InfoTip {
-                    text: "Draw your room once: its inside size, then click where the seat and each speaker are (seen from above, front wall at the top). The app fits a model of the room's bass modes to this measurement and predicts the bass, as heard across your listening area, for every spot you could move a speaker to. It is a rectangular-room model: furniture, openings and wall construction make it approximate, so it suggests a next move and the next measurement decides. Mirror-moving left and right keeps the stereo image symmetric.";
+                    text: "Draw your room once: its inside size (including a sloped or gable ceiling if you have one), then click where the seat and each speaker are (seen from above, front wall at the top). The app fits a modal model of the room's bass resonances to this measurement and predicts the bass across your listening area for every spot you could move a speaker to. Furniture, openings and wall construction still make it approximate, so it suggests a next move and the next measurement decides. Mirror-moving left and right keeps the stereo image symmetric.";
                 }
             }
             Rectangle { horizontal-stretch: 1; }
@@ -781,16 +1077,132 @@ component RoomView inherits HorizontalLayout {
             accepted => { root.room-dims-edited(root.room-w, root.room-l, root.room-h); }
         }
         SizeField {
-            label: "Height";
+            label: root.room-ceiling-kind == 0 ? "Height" : root.room-ceiling-kind == 1 ? "Low H" : "Wall H";
+            dot: root.room-ceiling-kind == 0 ? transparent : Theme.amber;
             text <=> root.room-h;
             accepted => { root.room-dims-edited(root.room-w, root.room-l, root.room-h); }
+        }
+        Segmented {
+            small: true;
+            items: ["Rect", "L-Shape", "U-Shape"];
+            current: root.room-shape-kind;
+            changed(i) => {
+                root.room-shape-edited(i, i == 1 ? 3 : i == 2 ? 1 : 0, root.room-cut-w, root.room-cut-l);
+            }
+        }
+        if root.room-shape-kind != 0: RoomShapeDiagram {
+            shape-kind: root.room-shape-kind;
+            shape-orient: root.room-shape-orient;
+            room-w: root.room-w-num;
+            room-l: root.room-l-num;
+            cut-x0: root.room-cut-x0 / Math.max(0.5, root.room-w-num);
+            cut-y0: root.room-cut-y0 / Math.max(0.5, root.room-l-num);
+            cut-x1: root.room-cut-x1 / Math.max(0.5, root.room-w-num);
+            cut-y1: root.room-cut-y1 / Math.max(0.5, root.room-l-num);
+            cut-w-label: root.room-cut-w + " m";
+            cut-l-label: root.room-cut-l + " m";
+            orient-picked(o) => {
+                root.room-shape-edited(root.room-shape-kind, o, root.room-cut-w, root.room-cut-l);
+            }
+        }
+        if root.room-shape-kind != 0: SizeField {
+            label: root.room-shape-kind == 1 ? "Cut W" : "Notch W";
+            dot: Theme.amber;
+            text <=> root.room-cut-w;
+            accepted => { root.room-shape-edited(root.room-shape-kind, root.room-shape-orient, root.room-cut-w, root.room-cut-l); }
+        }
+        if root.room-shape-kind != 0: SizeField {
+            label: root.room-shape-kind == 1 ? "Cut L" : "Notch D";
+            dot: Theme.accent;
+            text <=> root.room-cut-l;
+            accepted => { root.room-shape-edited(root.room-shape-kind, root.room-shape-orient, root.room-cut-w, root.room-cut-l); }
+        }
+        Segmented {
+            small: true;
+            items: ["Flat", "Sloped", "Gable", "Attic"];
+            current: root.room-ceiling-kind;
+            changed(i) => { root.room-ceiling-edited(i, root.room-ceiling-dir, root.room-h-high); }
+        }
+        if root.room-ceiling-kind != 0: CeilingDiagram {
+            ceiling-kind: root.room-ceiling-kind;
+            ceiling-dir: root.room-ceiling-dir;
+            low-h: root.room-h-lo-num;
+            high-h: root.room-h-hi-num;
+            flat-frac: root.room-ceiling-flat-frac;
+            low-label: root.room-h + " m";
+            high-label: root.room-h-high + " m";
+            angle-label: root.room-ceiling-angle-label;
+            span-label: root.room-ceiling-span-label;
+            run-label: root.room-ceiling-run + " m";
+        }
+        if root.room-ceiling-kind != 0: SizeField {
+            label: root.room-ceiling-kind == 1 ? "High H" : root.room-ceiling-kind == 2 ? "Peak H" : "Flat H";
+            dot: Theme.accent;
+            text <=> root.room-h-high;
+            accepted => { root.room-ceiling-edited(root.room-ceiling-kind, root.room-ceiling-dir, root.room-h-high); }
+        }
+        if root.room-ceiling-kind != 0: SizeField {
+            label: "Angle";
+            unit: "°";
+            dot: Theme.green;
+            text <=> root.room-ceiling-angle;
+            accepted => { root.room-ceiling-angle-edited(root.room-ceiling-angle); }
+        }
+        if root.room-ceiling-kind == 3: SizeField {
+            label: "Run";
+            dot: Theme.muted;
+            text <=> root.room-ceiling-run;
+            accepted => { root.room-ceiling-run-edited(root.room-ceiling-run); }
+        }
+        if root.room-ceiling-kind != 0 && root.room-ceiling-hint != "": Text {
+            text: root.room-ceiling-hint;
+            font-size: 10.5px;
+            color: Theme.muted;
+            wrap: word-wrap;
+        }
+        if root.room-ceiling-kind == 1: Text {
+            text: "SLOPES UP TOWARD";
+            font-size: 9.5px;
+            font-weight: 700;
+            letter-spacing: 0.4px;
+            color: Theme.muted;
+        }
+        if root.room-ceiling-kind == 1: Segmented {
+            small: true;
+            items: ["Front", "Back", "Left", "Right"];
+            current: root.room-ceiling-dir;
+            changed(i) => { root.room-ceiling-edited(1, i, root.room-h-high); }
+        }
+        if root.room-ceiling-kind == 2: Text {
+            text: "RIDGE RUNS";
+            font-size: 9.5px;
+            font-weight: 700;
+            letter-spacing: 0.4px;
+            color: Theme.muted;
+        }
+        if root.room-ceiling-kind == 2: Segmented {
+            small: true;
+            items: ["Front–Back", "Left–Right"];
+            current: root.room-ceiling-dir;
+            changed(i) => { root.room-ceiling-edited(2, i, root.room-h-high); }
         }
         HorizontalLayout {
             Rectangle { horizontal-stretch: 1; }
             GhostButton {
                 text: root.room-entered ? "Apply size" : "Use this room";
                 tint: Theme.accent;
-                clicked => { root.room-dims-edited(root.room-w, root.room-l, root.room-h); }
+                clicked => {
+                    root.room-dims-edited(root.room-w, root.room-l, root.room-h);
+                    if (root.room-shape-kind != 0) {
+                        root.room-shape-edited(root.room-shape-kind, root.room-shape-orient, root.room-cut-w, root.room-cut-l);
+                    }
+                    if (root.room-ceiling-kind != 0) {
+                        root.room-ceiling-edited(root.room-ceiling-kind, root.room-ceiling-dir, root.room-h-high);
+                    }
+                    if (root.room-ceiling-kind == 3) {
+                        root.room-ceiling-run-edited(root.room-ceiling-run);
+                    }
+                }
             }
         }
         Text {
@@ -877,6 +1289,29 @@ component GraphCard inherits Card {
     in-out property <string> room-w;
     in-out property <string> room-l;
     in-out property <string> room-h;
+    in-out property <string> room-h-high;
+    in property <float> room-h-lo-num: 2.6;
+    in property <float> room-h-hi-num: 2.6;
+    in property <int> room-ceiling-kind;
+    in property <int> room-ceiling-dir;
+    in-out property <string> room-ceiling-angle: "0.0";
+    in-out property <string> room-ceiling-run: "1.00";
+    in property <float> room-ceiling-flat-frac: 0.35;
+    in property <string> room-ceiling-angle-label;
+    in property <string> room-ceiling-span-label;
+    in property <string> room-ceiling-hint;
+    in-out property <bool> room-show-ceiling: true;
+    in property <int> room-shape-kind: 0;
+    in property <int> room-shape-orient: 3;
+    in-out property <string> room-cut-w: "1.80";
+    in-out property <string> room-cut-l: "2.40";
+    in property <float> room-w-num: 4.5;
+    in property <float> room-l-num: 6.0;
+    in property <float> room-cut-x0: 0;
+    in property <float> room-cut-y0: 0;
+    in property <float> room-cut-x1: 0;
+    in property <float> room-cut-y1: 0;
+    in property <string> room-shape-area-label;
     in property <bool> room-entered;
     in property <[string]> place-options;
     in-out property <int> place-index;
@@ -886,6 +1321,11 @@ component GraphCard inherits Card {
     in property <bool> room-busy;
     in property <[LegendItem]> room-legend;
     callback room-dims-edited(string, string, string);
+    callback room-shape-edited(int, int, string, string);
+    callback room-ceiling-edited(int, int, string);
+    callback room-ceiling-angle-edited(string);
+    callback room-ceiling-run-edited(string);
+    callback room-show-ceiling-toggled(bool);
     callback room-clicked(float, float);
     callback place-changed(int);
     callback map-changed(int);
@@ -985,6 +1425,29 @@ component GraphCard inherits Card {
             room-w <=> root.room-w;
             room-l <=> root.room-l;
             room-h <=> root.room-h;
+            room-h-high <=> root.room-h-high;
+            room-h-lo-num: root.room-h-lo-num;
+            room-h-hi-num: root.room-h-hi-num;
+            room-ceiling-kind: root.room-ceiling-kind;
+            room-ceiling-dir: root.room-ceiling-dir;
+            room-ceiling-angle <=> root.room-ceiling-angle;
+            room-ceiling-run <=> root.room-ceiling-run;
+            room-ceiling-flat-frac: root.room-ceiling-flat-frac;
+            room-ceiling-angle-label: root.room-ceiling-angle-label;
+            room-ceiling-span-label: root.room-ceiling-span-label;
+            room-ceiling-hint: root.room-ceiling-hint;
+            room-show-ceiling <=> root.room-show-ceiling;
+            room-shape-kind: root.room-shape-kind;
+            room-shape-orient: root.room-shape-orient;
+            room-cut-w <=> root.room-cut-w;
+            room-cut-l <=> root.room-cut-l;
+            room-w-num: root.room-w-num;
+            room-l-num: root.room-l-num;
+            room-cut-x0: root.room-cut-x0;
+            room-cut-y0: root.room-cut-y0;
+            room-cut-x1: root.room-cut-x1;
+            room-cut-y1: root.room-cut-y1;
+            room-shape-area-label: root.room-shape-area-label;
             room-entered: root.room-entered;
             place-options: root.place-options;
             place-index <=> root.place-index;
@@ -994,6 +1457,11 @@ component GraphCard inherits Card {
             room-busy: root.room-busy;
             room-legend: root.room-legend;
             room-dims-edited(w, l, h) => { root.room-dims-edited(w, l, h); }
+            room-shape-edited(k, o, cw, cl) => { root.room-shape-edited(k, o, cw, cl); }
+            room-ceiling-edited(k, d, hh) => { root.room-ceiling-edited(k, d, hh); }
+            room-ceiling-angle-edited(a) => { root.room-ceiling-angle-edited(a); }
+            room-ceiling-run-edited(r) => { root.room-ceiling-run-edited(r); }
+            room-show-ceiling-toggled(s) => { root.room-show-ceiling-toggled(s); }
             room-clicked(x, y) => { root.room-clicked(x, y); }
             place-changed(i) => { root.place-changed(i); }
             map-changed(i) => { root.map-changed(i); }
@@ -1054,6 +1522,9 @@ export component AppWindow inherits Window {
     in property <[SpeakerItem]> speakers;
     in property <[string]> role-names;
     in property <bool> has-sub;
+    in property <bool> has-discrete-sub;
+    in property <bool> can-stereo-sub;
+    in-out property <int> stereo-sub-index;
     in property <[HintItem]> setup-warnings;
     in-out property <string> ref-distance;
     in-out property <float> level-db: -15;
@@ -1088,7 +1559,7 @@ export component AppWindow inherits Window {
 
     // ---- Analysis options ----
     in-out property <int> eq-plan-index;
-    in-out property <int> crossover-index: 2;
+    in-out property <int> crossover-index: 4;
     in-out property <bool> align-subs: true;
     in-out property <int> mic-points-index;
     in-out property <int> mic-spacing-index: 1;
@@ -1107,6 +1578,8 @@ export component AppWindow inherits Window {
     in property <string> measure-detail;
     in property <bool> sequence-active;
     in property <string> sequence-prompt;
+    in property <bool> stereo-sub-pending;
+    in property <string> stereo-sub-prompt;
     in property <[SpeakerItem]> moved-chips;
     in property <bool> can-repeat;
     in property <string> repeat-label;
@@ -1141,7 +1614,19 @@ export component AppWindow inherits Window {
     in property <string> system-title;
     in property <[string]> system-lines;
     in property <[HintItem]> system-hints;
+    in property <string> alignment-title: "Subwoofer settings for this placement";
     in property <[string]> alignment-lines;
+    in property <bool> xover-has-rec;
+    in property <bool> xover-in-chain;
+    in property <string> xover-in-chain-text: "Crossover recommendation is paused while “In the chain” is selected. Measure full-range and pick a crossover frequency under Setup → Crossover to compare 50–120 Hz.";
+    in property <string> xover-rec-label;
+    in property <int> xover-rec-index: 4;
+    in property <bool> xover-is-active;
+    in property <bool> xover-current-is-good;
+    in property <string> xover-capability;
+    in property <string> xover-summary;
+    in property <string> xover-warning;
+    in property <[CrossoverOption]> xover-options;
     in property <[SettingRow]> receiver-rows;
     in property <bool> receiver-has-distance;
 
@@ -1151,6 +1636,29 @@ export component AppWindow inherits Window {
     in-out property <string> room-w;
     in-out property <string> room-l;
     in-out property <string> room-h;
+    in-out property <string> room-h-high;
+    in property <float> room-h-lo-num: 2.6;
+    in property <float> room-h-hi-num: 2.6;
+    in property <int> room-ceiling-kind: 0;
+    in property <int> room-ceiling-dir: 1;
+    in-out property <string> room-ceiling-angle: "0.0";
+    in-out property <string> room-ceiling-run: "1.00";
+    in property <float> room-ceiling-flat-frac: 0.35;
+    in property <string> room-ceiling-angle-label;
+    in property <string> room-ceiling-span-label;
+    in property <string> room-ceiling-hint;
+    in-out property <bool> room-show-ceiling: true;
+    in property <int> room-shape-kind: 0;
+    in property <int> room-shape-orient: 3;
+    in-out property <string> room-cut-w: "1.80";
+    in-out property <string> room-cut-l: "2.40";
+    in property <float> room-w-num: 4.5;
+    in property <float> room-l-num: 6.0;
+    in property <float> room-cut-x0: 0;
+    in property <float> room-cut-y0: 0;
+    in property <float> room-cut-x1: 0;
+    in property <float> room-cut-y1: 0;
+    in property <string> room-shape-area-label;
     in property <bool> room-entered;
     in property <[string]> place-options;
     in-out property <int> place-index;
@@ -1160,6 +1668,11 @@ export component AppWindow inherits Window {
     in property <bool> room-busy;
     in property <[LegendItem]> room-legend;
     callback room-dims-edited(string, string, string);
+    callback room-shape-edited(int, int, string, string);
+    callback room-ceiling-edited(int, int, string);
+    callback room-ceiling-angle-edited(string);
+    callback room-ceiling-run-edited(string);
+    callback room-show-ceiling-toggled(bool);
     callback room-clicked(float, float);
     callback place-changed(int);
     callback map-changed(int);
@@ -1200,11 +1713,14 @@ export component AppWindow inherits Window {
     callback speaker-toggled(int, bool);
     callback role-changed(int, int);
     callback set-reference(int);
+    callback stereo-sub-changed(int);
+    callback cancel-stereo-sub-pass();
     callback ref-distance-edited(string);
     callback level-changed(float);
     callback check-level();
     callback check-chain();
     callback analysis-changed();
+    callback select-crossover(int);
     callback temperature-edited(string);
     callback measure();
     callback repeat-position();
@@ -1600,6 +2116,17 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                 }
+                                if root.can-stereo-sub: OptionRow {
+                                    label: "Shared sub (2.1)";
+                                    tip: "Use this when a subwoofer is fed automatically from the stereo Left/Right output (e.g. a sub with stereo line-in or speaker-level inputs and its own crossover, a 2.1 integrated amp, or an AVR fed 2.0 stereo) with no separate subwoofer output channel.\n\n• Combined (1 pass): fast single sweep — scores the true summed 2.1 bass, fixes per-speaker bass hints and lets you mark the sub as moved.\n• Separate (2 passes): Step 1 measures mains with the sub off/down, Step 2 with the sub on; SweepSpot subtracts them to isolate the subwoofer curve, optimise its phase/polarity/level and enable the Room bass map (sub-only moves later reuse Step 1 automatically).";
+                                    ComboBox {
+                                        width: root.compact ? 132px : 142px;
+                                        model: ["None", "Combined (1 pass)", "Separate (2 passes)"];
+                                        current-index <=> root.stereo-sub-index;
+                                        enabled: !root.busy;
+                                        selected => { root.stereo-sub-changed(self.current-index); }
+                                    }
+                                }
                                 for w in root.setup-warnings: HintLine {
                                     kind: w.kind;
                                     text: w.text;
@@ -1753,15 +2280,50 @@ export component AppWindow inherits Window {
                                         selected => { root.analysis-changed(); }
                                     }
                                 }
-                                if root.has-sub: OptionRow {
+                                if root.has-discrete-sub: OptionRow {
                                     label: "Crossover";
-                                    tip: "Where the subwoofer takes over from the main speakers. If your amplifier, receiver or the sub's own knob already filters the signal before the sweep reaches the speakers, choose 'In the chain'; otherwise the app applies a 4th-order (LR24) crossover to the measurements, exactly as bass management would, before adding them up.";
+                                    tip: "Where the subwoofer takes over from the main speakers. Choose a frequency (usually 80 Hz) to apply a 4th-order (LR24) crossover to the full-range measurements before summing them — after measuring, SweepSpot also recommends the best crossover point in Results. Only choose 'In the chain' if a separate DSP or active crossover already filters each output independently without mixing channels. On an AV receiver, set mains to 'Large' while measuring (so bass is not redirected to the sub during L/R sweeps and counted multiple times) and select your planned crossover frequency here.";
                                     ComboBox {
                                         width: 112px;
-                                        model: ["In the chain", "60 Hz", "80 Hz", "100 Hz", "120 Hz"];
+                                        model: ["In the chain", "50 Hz", "60 Hz", "70 Hz", "80 Hz", "90 Hz", "100 Hz", "120 Hz"];
                                         current-index <=> root.crossover-index;
                                         enabled: !root.busy;
                                         selected => { root.analysis-changed(); }
+                                    }
+                                }
+                                if root.has-discrete-sub && root.xover-has-rec && !root.xover-is-active && !root.xover-current-is-good: HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: end;
+                                    Text {
+                                        text: "Recommended: " + root.xover-rec-label;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        color: Theme.green;
+                                        vertical-alignment: center;
+                                    }
+                                    Rectangle {
+                                        height: 22px;
+                                        width: setup-apply-lbl.preferred-width + 14px;
+                                        border-radius: 6px;
+                                        background: setup-apply-touch.has-hover && !root.busy ? Theme.accent-fill.darker(0.08) : Theme.accent-fill;
+                                        opacity: root.busy ? 0.5 : 1.0;
+                                        setup-apply-lbl := Text {
+                                            text: "Apply";
+                                            font-size: 10.5px;
+                                            font-weight: 700;
+                                            color: white;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                        setup-apply-touch := TipArea {
+                                            tip: "Switch Crossover to the recommended " + root.xover-rec-label + " for this placement";
+                                            mouse-cursor: root.busy ? default : pointer;
+                                            clicked => {
+                                                if (!root.busy) {
+                                                    root.select-crossover(root.xover-rec-index);
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                                 if root.has-sub: HorizontalLayout {
@@ -1850,7 +2412,7 @@ export component AppWindow inherits Window {
                         padding-top: 12px;
                         vertical-stretch: 0;
                         spacing: 8px;
-                        if root.sequence-active && !root.measuring: Rectangle {
+                        if (root.sequence-active || root.stereo-sub-prompt != "") && !root.measuring: Rectangle {
                             border-radius: 10px;
                             background: Theme.accent-soft;
                             border-width: 1px;
@@ -1860,7 +2422,7 @@ export component AppWindow inherits Window {
                                 spacing: 8px;
                                 Text {
                                     horizontal-stretch: 1;
-                                    text: root.sequence-prompt;
+                                    text: root.stereo-sub-prompt != "" ? root.stereo-sub-prompt : root.sequence-prompt;
                                     font-size: 12.5px;
                                     font-weight: 600;
                                     wrap: word-wrap;
@@ -1931,8 +2493,13 @@ export component AppWindow inherits Window {
                                 clicked => { root.cancel(); }
                             }
                         }
-                        if !root.measuring && (root.sequence-active || root.can-repeat): HorizontalLayout {
+                        if !root.measuring && (root.sequence-active || root.stereo-sub-pending || root.can-repeat): HorizontalLayout {
                             spacing: 6px;
+                            if root.stereo-sub-pending: GhostButton {
+                                text: "Cancel 2-pass";
+                                enabled: !root.busy;
+                                clicked => { root.cancel-stereo-sub-pass(); }
+                            }
                             if root.sequence-active: GhostButton {
                                 text: "Skip remaining points";
                                 enabled: !root.busy;
@@ -2422,6 +2989,104 @@ export component AppWindow inherits Window {
                                 color: Theme.text;
                                 wrap: word-wrap;
                             }
+                            if root.xover-has-rec: Rectangle {
+                                border-radius: 9px;
+                                background: Theme.sunken;
+                                border-width: 1px;
+                                border-color: Theme.line;
+                                VerticalLayout {
+                                    padding: 10px;
+                                    spacing: 6px;
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        Text {
+                                            text: "Recommended crossover · " + root.xover-rec-label;
+                                            font-size: 12px;
+                                            font-weight: 700;
+                                            color: Theme.text;
+                                            vertical-alignment: center;
+                                        }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            InfoTip {
+                                                text: "Tests standard crossover points (50–120 Hz, 4th-order LR24) on your full-range measurements with optimal subwoofer alignment. Balances bass smoothness across seats, ringing, crossover summation, your mains' low-end roll-off, your subwoofer's upper limit, bass distortion and localization above 100 Hz.\n\nClick any frequency below to preview and apply it live.";
+                                            }
+                                        }
+                                        Rectangle { horizontal-stretch: 1; }
+                                        if root.xover-is-active: Badge {
+                                            text: "ACTIVE";
+                                            tint: Theme.green;
+                                        }
+                                        if !root.xover-is-active: Rectangle {
+                                            height: 24px;
+                                            width: xover-apply-lbl.preferred-width + 18px;
+                                            border-radius: 6px;
+                                            background: root.xover-current-is-good
+                                                ? (xover-apply-touch.has-hover && !root.busy ? Theme.card-hover : Theme.card)
+                                                : (xover-apply-touch.has-hover && !root.busy ? Theme.accent-fill.darker(0.08) : Theme.accent-fill);
+                                            border-width: root.xover-current-is-good ? 1px : 0px;
+                                            border-color: Theme.line-strong;
+                                            opacity: root.busy ? 0.5 : 1.0;
+                                            xover-apply-lbl := Text {
+                                                text: (root.xover-current-is-good ? "Use " : "Apply ") + root.xover-rec-label;
+                                                font-size: 11px;
+                                                font-weight: 700;
+                                                color: root.xover-current-is-good ? Theme.text : white;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                            xover-apply-touch := TipArea {
+                                                tip: "Set Crossover to " + root.xover-rec-label + " and update the subwoofer settings";
+                                                mouse-cursor: root.busy ? default : pointer;
+                                                clicked => {
+                                                    if (!root.busy) {
+                                                        root.select-crossover(root.xover-rec-index);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if root.xover-capability != "": Text {
+                                        text: root.xover-capability;
+                                        font-size: 11px;
+                                        color: Theme.muted;
+                                        wrap: word-wrap;
+                                    }
+                                    if root.xover-summary != "": Text {
+                                        text: root.xover-summary;
+                                        font-size: 12px;
+                                        color: Theme.text;
+                                        wrap: word-wrap;
+                                    }
+                                    if root.xover-warning != "": HintLine {
+                                        kind: 4;
+                                        text: root.xover-warning;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 5px;
+                                        for opt in root.xover-options: CrossoverTile {
+                                            opt: opt;
+                                            enabled: !root.busy;
+                                            clicked => { root.select-crossover(opt.settings-index); }
+                                        }
+                                    }
+                                }
+                            }
+                            if root.xover-in-chain: Rectangle {
+                                border-radius: 9px;
+                                background: Theme.sunken;
+                                border-width: 1px;
+                                border-color: Theme.line;
+                                VerticalLayout {
+                                    padding: 9px;
+                                    Text {
+                                        text: root.xover-in-chain-text;
+                                        font-size: 11.5px;
+                                        color: Theme.muted;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
                             if root.alignment-lines.length > 0: Rectangle {
                                 border-radius: 9px;
                                 background: Theme.accent-soft;
@@ -2429,7 +3094,7 @@ export component AppWindow inherits Window {
                                     padding: 10px;
                                     spacing: 5px;
                                     Text {
-                                        text: "Subwoofer settings for this placement";
+                                        text: root.alignment-title;
                                         font-size: 12px;
                                         font-weight: 700;
                                         color: Theme.text;
@@ -2696,6 +3361,29 @@ export component AppWindow inherits Window {
                     room-w <=> root.room-w;
                     room-l <=> root.room-l;
                     room-h <=> root.room-h;
+                    room-h-high <=> root.room-h-high;
+                    room-h-lo-num: root.room-h-lo-num;
+                    room-h-hi-num: root.room-h-hi-num;
+                    room-ceiling-kind: root.room-ceiling-kind;
+                    room-ceiling-dir: root.room-ceiling-dir;
+                    room-ceiling-angle <=> root.room-ceiling-angle;
+                    room-ceiling-run <=> root.room-ceiling-run;
+                    room-ceiling-flat-frac: root.room-ceiling-flat-frac;
+                    room-ceiling-angle-label: root.room-ceiling-angle-label;
+                    room-ceiling-span-label: root.room-ceiling-span-label;
+                    room-ceiling-hint: root.room-ceiling-hint;
+                    room-show-ceiling <=> root.room-show-ceiling;
+                    room-shape-kind: root.room-shape-kind;
+                    room-shape-orient: root.room-shape-orient;
+                    room-cut-w <=> root.room-cut-w;
+                    room-cut-l <=> root.room-cut-l;
+                    room-w-num: root.room-w-num;
+                    room-l-num: root.room-l-num;
+                    room-cut-x0: root.room-cut-x0;
+                    room-cut-y0: root.room-cut-y0;
+                    room-cut-x1: root.room-cut-x1;
+                    room-cut-y1: root.room-cut-y1;
+                    room-shape-area-label: root.room-shape-area-label;
                     room-entered: root.room-entered;
                     place-options: root.place-options;
                     place-index <=> root.place-index;
@@ -2705,6 +3393,11 @@ export component AppWindow inherits Window {
                     room-busy: root.room-busy;
                     room-legend: root.room-legend;
                     room-dims-edited(w, l, h) => { root.room-dims-edited(w, l, h); }
+                    room-shape-edited(k, o, cw, cl) => { root.room-shape-edited(k, o, cw, cl); }
+                    room-ceiling-edited(k, d, hh) => { root.room-ceiling-edited(k, d, hh); }
+                    room-ceiling-angle-edited(a) => { root.room-ceiling-angle-edited(a); }
+                    room-ceiling-run-edited(r) => { root.room-ceiling-run-edited(r); }
+                    room-show-ceiling-toggled(s) => { root.room-show-ceiling-toggled(s); }
                     room-clicked(x, y) => { root.room-clicked(x, y); }
                     place-changed(i) => { root.place-changed(i); }
                     map-changed(i) => { root.map-changed(i); }

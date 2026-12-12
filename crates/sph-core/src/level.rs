@@ -181,16 +181,35 @@ struct FirstOrder {
 }
 
 impl FirstOrder {
-    /// Bilinear transform (pre-warped) of s/(s+p) (`highpass`) or p/(s+p).
+    /// First-order digital filter for `s/(s+p)` (`highpass`: pre-warped bilinear) or `p/(s+p)`
+    /// (`!highpass`: 3-point magnitude-matched low-pass matching DC, `f_pole`, and Nyquist so
+    /// high-frequency IEC 61672 poles do not suffer a bilinear zero at Nyquist).
     fn new(fs: f64, f_pole: f64, highpass: bool) -> Self {
-        let k = 2.0 * fs;
-        let p = k * (std::f64::consts::PI * f_pole / fs).tan();
-        let d = k + p;
-        let a1 = (p - k) / d;
         if highpass {
+            let k = 2.0 * fs;
+            let p = k * (std::f64::consts::PI * f_pole / fs).tan();
+            let d = k + p;
+            let a1 = (p - k) / d;
             Self { b0: k / d, b1: -k / d, a1, z: 0.0 }
         } else {
-            Self { b0: p / d, b1: p / d, a1, z: 0.0 }
+            let fnq = 0.5 * fs;
+            let g_nyq_sq = 1.0 / (1.0 + (fnq / f_pole).powi(2));
+            let g_nyq = g_nyq_sq.sqrt();
+            // Match |H(0)|² = 1, |H(f_m)|² = 1/(1+(f_m/f_pole)²), and |H(fs/2)|² = g_nyq_sq
+            // with f_m slightly above f_pole for minimax accuracy across 4–16 kHz (~±0.45 dB @ 48 kHz).
+            let f_m = (f_pole * 1.12).min(fnq * 0.75);
+            let g_m_sq = 1.0 / (1.0 + (f_m / f_pole).powi(2));
+            let a1 = if f_m < fnq * 0.999 && g_m_sq > g_nyq_sq + 1e-6 && g_m_sq < 1.0 - 1e-6 {
+                let sm = (std::f64::consts::PI * f_m / fs).sin().powi(2);
+                let r = (sm * (g_m_sq - g_nyq_sq) / ((1.0 - sm) * (1.0 - g_m_sq))).sqrt();
+                (r - 1.0) / (r + 1.0)
+            } else {
+                // Stable matched-Z pole fallback for low sample rates where Nyquist ≤ f_pole.
+                -(-2.0 * std::f64::consts::PI * f_pole / fs).exp()
+            };
+            let b0 = 0.5 * ((1.0 + a1) + g_nyq * (1.0 - a1));
+            let b1 = 0.5 * ((1.0 + a1) - g_nyq * (1.0 - a1));
+            Self { b0, b1, a1, z: 0.0 }
         }
     }
 
@@ -251,7 +270,7 @@ impl WeightingFilter {
 
     pub fn new(weighting: Weighting, fs: f64) -> Self {
         let hp = |f| FirstOrder::new(fs, f, true);
-        let lp = |f: f64| FirstOrder::new(fs, f.min(fs * 0.45), false);
+        let lp = |f: f64| FirstOrder::new(fs, f, false);
         let sections = match weighting {
             Weighting::Z => Vec::new(),
             Weighting::A => vec![hp(Self::F1), hp(Self::F1), hp(Self::F2), hp(Self::F3), lp(Self::F4), lp(Self::F4)],
@@ -292,10 +311,18 @@ mod tests {
         let fs = 48_000.0;
         let a = WeightingFilter::new(Weighting::A, fs);
         let c = WeightingFilter::new(Weighting::C, fs);
-        // (freq, A, C) from IEC 61672-1.
-        for (f, wa, wc) in [(31.5, -39.4, -3.0), (100.0, -19.1, -0.3), (1000.0, 0.0, 0.0), (4000.0, 1.0, -0.8)] {
-            assert!((a.response_db(f, fs) - wa).abs() < 0.3, "A {f}: {}", a.response_db(f, fs));
-            assert!((c.response_db(f, fs) - wc).abs() < 0.3, "C {f}: {}", c.response_db(f, fs));
+        // (freq, A, C) from IEC 61672-1, including high-frequency band near 12.2 kHz poles.
+        for (f, wa, wc, tol) in [
+            (31.5, -39.4, -3.0, 0.3),
+            (100.0, -19.1, -0.3, 0.3),
+            (1000.0, 0.0, 0.0, 0.05),
+            (4000.0, 1.0, -0.8, 0.3),
+            (8000.0, -1.1, -3.0, 0.5),
+            (12_500.0, -4.3, -6.2, 0.4),
+            (16_000.0, -6.6, -8.5, 0.6),
+        ] {
+            assert!((a.response_db(f, fs) - wa).abs() < tol, "A {f}: {} vs {wa}", a.response_db(f, fs));
+            assert!((c.response_db(f, fs) - wc).abs() < tol, "C {f}: {} vs {wc}", c.response_db(f, fs));
         }
         // Streaming: a 100 Hz sine is attenuated ≈ 19 dB by A-weighting.
         let mut fa = WeightingFilter::new(Weighting::A, fs);
