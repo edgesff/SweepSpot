@@ -37,22 +37,22 @@ fn target(c: &mut Controller, idx: usize, start: Point3, delta: Vec3) -> (f32, f
         let (cx, cy) = if idx == 0 {
             clamp_xy(c.layout.room, x, y)
         } else {
-            let axis = c.layout.mirror_axis();
+            let frame = c.layout.aim_frame();
             let mut probe = c.layout.speakers[idx - 1];
             probe.pos.x = x;
             probe.pos.y = y;
-            let p = sph_core::planner::clamp_speaker_pos(c.layout.room, c.layout.seat, axis, &probe, 0.0);
+            let p = sph_core::planner::clamp_speaker_pos(c.layout.room, c.layout.seat, frame, &probe, 0.0);
             (p.x, p.y)
         };
         let mut ceil = c.layout.room.ceiling_height_at(cx, cy);
         let partner = if idx > 0 && c.mirror_lock { c.layout.mirror_of(idx - 1) } else { None };
         if let Some(p_idx) = partner {
             let at = c.layout.mirror_point(Point3::new(cx, cy, start.z));
-            let axis = c.layout.mirror_axis();
+            let frame = c.layout.aim_frame();
             let mut probe = c.layout.speakers[p_idx];
             probe.pos.x = at.x;
             probe.pos.y = at.y;
-            let mp = sph_core::planner::clamp_speaker_pos(c.layout.room, c.layout.seat, axis, &probe, 0.0);
+            let mp = sph_core::planner::clamp_speaker_pos(c.layout.room, c.layout.seat, frame, &probe, 0.0);
             ceil = ceil.min(c.layout.room.ceiling_height_at(mp.x, mp.y));
         }
         let mut low = WALL_MARGIN_M;

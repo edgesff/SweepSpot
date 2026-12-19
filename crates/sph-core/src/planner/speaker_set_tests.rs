@@ -41,10 +41,10 @@ fn furnished(preset: LayoutPreset) -> Layout {
 
 /// Every speaker stands inside the room with its whole cabinet clear of the walls.
 fn assert_all_fit(lay: &Layout) {
-    let axis = lay.mirror_axis();
+    let frame = lay.aim_frame();
     for sp in &lay.speakers {
         assert!(lay.room.contains_xy(sp.pos.x, sp.pos.y), "{:?} outside the room at {:?}", sp.role, sp.pos);
-        let clamped = clamp_speaker_pos(lay.room, lay.seat, axis, sp, 0.0);
+        let clamped = clamp_speaker_pos(lay.room, lay.seat, frame, sp, 0.0);
         assert!(near(clamped, sp.pos), "{:?} cabinet crosses a wall at {:?}", sp.role, sp.pos);
     }
 }

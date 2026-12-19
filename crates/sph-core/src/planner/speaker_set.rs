@@ -91,9 +91,9 @@ impl Layout {
         out.set_aside = removed;
 
         // A restored speaker stays as it was unless the room changed under it.
-        let (room, seat, axis) = (out.room, out.seat, out.mirror_axis());
+        let (room, seat, frame) = (out.room, out.seat, out.aim_frame());
         for (sp, _) in out.speakers.iter_mut().zip(&is_restored).filter(|(_, &r)| r) {
-            sp.pos = clamp_speaker_pos(room, seat, axis, sp, 0.0);
+            sp.pos = clamp_speaker_pos(room, seat, frame, sp, 0.0);
         }
 
         if !new_slots.is_empty() {
@@ -102,7 +102,7 @@ impl Layout {
                 let target = spots[k];
                 let candidates = vec![target, out.spot_for_new(want[k])];
                 let mut sp = PlannedSpeaker::new(want[k], out.pick_clear_spot(candidates, target.z));
-                sp.pos = clamp_speaker_pos(out.room, out.seat, axis, &sp, 0.0);
+                sp.pos = clamp_speaker_pos(out.room, out.seat, frame, &sp, 0.0);
                 out.speakers.push(sp);
             }
         }

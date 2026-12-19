@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Set toe-in angles stay put**: a speaker with a toe-in angle you set yourself no longer turns when the seat is moved far to one side or behind the speakers.
+
 ## [0.3.0] - 2026-12-19
 
 ### Added

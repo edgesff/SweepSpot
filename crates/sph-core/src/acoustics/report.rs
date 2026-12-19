@@ -26,7 +26,7 @@ impl ClarityModel {
         let mut scene = Scene::new(layout);
         let room = safe_room(layout.room);
         let seat_pt = room.clamp(layout.seat, 0.05);
-        let facing_axis = layout.mirror_axis();
+        let frame = layout.aim_frame();
         let sources: Vec<(V3, V3)> = layout
             .speakers
             .iter()
@@ -34,7 +34,7 @@ impl ClarityModel {
             .map(|sp| {
                 let clamped = PlannedSpeaker { pos: room.clamp(sp.pos, 0.02), ..*sp };
                 let s = p3(clamped.pos);
-                let ax = speaker_axis_3d(room, seat_pt, facing_axis, &clamped);
+                let ax = speaker_axis_3d(room, seat_pt, frame, &clamped);
                 (s, [ax.0, ax.1, ax.2])
             })
             .collect();

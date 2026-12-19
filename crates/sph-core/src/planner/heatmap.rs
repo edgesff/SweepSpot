@@ -53,8 +53,8 @@ pub struct MapMask {
     speaker: Option<PlannedSpeaker>,
     /// Mirrored partner prototype (for speaker maps with `mirror: true`).
     mirror_speaker: Option<PlannedSpeaker>,
-    /// Listener's snapped facing axis (for speaker toe & sub orientation).
-    facing_axis: Dir,
+    /// What the speakers' directions are worked out from.
+    frame: AimFrame,
     /// Seat position, used to orient main speaker cabinets away from the listener for roof clearance.
     seat_pos: Point3,
     pub kind: MapKind,
@@ -66,7 +66,7 @@ impl MapMask {
     /// The mask for `heatmap(layout, kind, …)`; `None` for frequency maps (no best spot).
     pub fn new(layout: &Layout, kind: MapKind) -> Option<Self> {
         let room = safe_room(layout.room);
-        let facing_axis = layout.mirror_axis();
+        let frame = layout.aim_frame();
         match kind {
             MapKind::Seat => Some(Self {
                 room,
@@ -85,7 +85,7 @@ impl MapMask {
                 mirror_z: layout.seat.z,
                 speaker: None,
                 mirror_speaker: None,
-                facing_axis,
+                frame,
                 seat_pos: layout.seat,
                 kind,
                 walls: room.wall_segments(),
@@ -101,7 +101,7 @@ impl MapMask {
                     room,
                     wall_gap_m: 0.1,
                     keep_out: vec![(seat.x, seat.y, 0.7)],
-                    mirror: partner.map(|_| (layout.seat, facing_axis)),
+                    mirror: partner.map(|_| (layout.seat, frame.listener)),
                     objects: layout
                         .objects
                         .iter()
@@ -113,7 +113,7 @@ impl MapMask {
                     mirror_z,
                     speaker: Some(sp),
                     mirror_speaker: mirror_sp,
-                    facing_axis,
+                    frame,
                     seat_pos: seat,
                     kind,
                     walls: room.wall_segments(),
@@ -134,7 +134,7 @@ impl MapMask {
             }
             if let Some(mut probe) = sp {
                 probe.pos = Point3::new(x, y, z);
-                let dir = speaker_dir_xy(self.room, self.seat_pos, self.facing_axis, &probe);
+                let dir = speaker_dir_xy(self.room, self.seat_pos, self.frame, &probe);
                 for (cx, cy) in probe.cabinet_corners(dir) {
                     m = m.min(self.room.signed_wall_distance_xy_in(&self.walls, cx, cy) - 0.02);
                     if !self.room.is_flat() {
@@ -154,7 +154,7 @@ impl MapMask {
                 return point_gap(x, y, (0.5 * probe.depth()).max(self.object_gap_m));
             }
             probe.pos = Point3::new(x, y, z);
-            let dir = speaker_dir_xy(self.room, self.seat_pos, self.facing_axis, &probe);
+            let dir = speaker_dir_xy(self.room, self.seat_pos, self.frame, &probe);
             let d = probe.depth();
             [0.0, 0.5, 1.0]
                 .into_iter()

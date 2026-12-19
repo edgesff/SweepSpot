@@ -64,7 +64,7 @@ pub use planner_objects::{
 };
 pub use planner_orient::{
     auto_sub_facing, clamp_speaker_pos, speaker_axis_3d, speaker_bass_pos, speaker_dir_xy, speaker_tilt_deg,
-    speaker_toe_deg, sub_driver_free_gap_m, sub_driver_wall_gap, sub_facing_wall, sub_wall_loading_factor,
+    speaker_toe_deg, sub_driver_free_gap_m, sub_driver_wall_gap, sub_facing_wall, sub_wall_loading_factor, AimFrame,
     BOOKSHELF_TILT_MAX_DEG, BOOKSHELF_TILT_MIN_DEG, MAIN_WIDTH_M, TOE_MAX_DEG, TOE_MIN_DEG, TOWER_TILT_MAX_DEG,
     TOWER_TILT_MIN_DEG,
 };

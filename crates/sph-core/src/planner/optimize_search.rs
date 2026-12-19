@@ -25,18 +25,18 @@ pub fn optimize(layout: &Layout, what: OptimizeWhat, cancel: &AtomicBool) -> Opt
     }
     // Speakers it may move whose cabinets poke through a wall go back inside first: the search
     // only accepts layouts where every movable cabinet fits.
-    let init_axis = layout.mirror_axis();
+    let init_frame = layout.aim_frame();
     let fitted;
     let layout = if layout.speakers.iter().any(|sp| {
         let movable = !sp.pinned && !sp.disabled && if sp.role.is_sub() { what.subs } else { what.mains };
-        movable && !cabinet_fits_oriented(safe_room(layout.room), layout.seat, init_axis, sp)
+        movable && !cabinet_fits_oriented(safe_room(layout.room), layout.seat, init_frame, sp)
     }) {
         let room = safe_room(layout.room);
         let mut l = layout.clone();
         for sp in &mut l.speakers {
             let movable = !sp.pinned && !sp.disabled && if sp.role.is_sub() { what.subs } else { what.mains };
             if movable {
-                sp.pos = fit_cabinet_oriented(room, l.seat, init_axis, sp);
+                sp.pos = fit_cabinet_oriented(room, l.seat, init_frame, sp);
             }
         }
         fitted = l;

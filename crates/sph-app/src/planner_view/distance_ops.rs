@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{AppWindow, Planner};
 use slint::ComponentHandle;
-use sph_core::planner::{clamp_speaker_pos, Analysis, Layout, PlannedSpeaker};
+use sph_core::planner::{clamp_speaker_pos, AimFrame, Analysis, Layout, PlannedSpeaker};
 use sph_core::room::{Point3, RoomDims};
 use sph_core::units;
 use std::cell::RefCell;
@@ -109,17 +109,17 @@ fn search_toward<T>(start: f64, goal: f64, mut eval: impl FnMut(f64) -> Option<T
 fn max_speaker_reach_along(
     room: RoomDims,
     seat: Point3,
-    axis: (f64, f64),
+    frame: AimFrame,
     sp: &PlannedSpeaker,
     origin: (f64, f64),
     dir: (f64, f64),
 ) -> f64 {
-    if !speaker_fits_at(room, seat, axis, sp, origin.0, origin.1) {
+    if !speaker_fits_at(room, seat, frame, sp, origin.0, origin.1) {
         return 0.0;
     }
     let span = room.width.hypot(room.length);
     search_toward(0.0, span, |d| {
-        speaker_fits_at(room, seat, axis, sp, origin.0 + d * dir.0, origin.1 + d * dir.1).then_some(d)
+        speaker_fits_at(room, seat, frame, sp, origin.0 + d * dir.0, origin.1 + d * dir.1).then_some(d)
     })
     .unwrap_or(0.0)
 }
@@ -130,7 +130,7 @@ pub(super) fn set_lr_distance(layout: &mut Layout, target_m: f64, head_locked: b
         return DistanceEditOutcome::default();
     };
     let before = layout.clone();
-    let (room, seat, axis) = (layout.room, layout.seat, layout.mirror_axis());
+    let (room, seat, frame) = (layout.room, layout.seat, layout.aim_frame());
     let (l, r) = (layout.speakers[li].pos, layout.speakers[ri].pos);
     let dz = r.z - l.z;
     let target_h = (target_m * target_m - dz * dz).max(MIN_HORIZ_M * MIN_HORIZ_M).sqrt();
@@ -144,16 +144,16 @@ pub(super) fn set_lr_distance(layout: &mut Layout, target_m: f64, head_locked: b
     let (lx_s, ly_s) = (m.0 - half * u.0, m.1 - half * u.1);
     let (rx_s, ry_s) = (m.0 + half * u.0, m.1 + half * u.1);
 
-    if speaker_fits_at(room, seat, axis, &layout.speakers[li], lx_s, ly_s)
-        && speaker_fits_at(room, seat, axis, &layout.speakers[ri], rx_s, ry_s)
+    if speaker_fits_at(room, seat, frame, &layout.speakers[li], lx_s, ly_s)
+        && speaker_fits_at(room, seat, frame, &layout.speakers[ri], rx_s, ry_s)
     {
         layout.speakers[li].pos.x = lx_s;
         layout.speakers[li].pos.y = ly_s;
         layout.speakers[ri].pos.x = rx_s;
         layout.speakers[ri].pos.y = ry_s;
     } else {
-        let t_neg = max_speaker_reach_along(room, seat, axis, &layout.speakers[li], m, (-u.0, -u.1));
-        let t_pos = max_speaker_reach_along(room, seat, axis, &layout.speakers[ri], m, u);
+        let t_neg = max_speaker_reach_along(room, seat, frame, &layout.speakers[li], m, (-u.0, -u.1));
+        let t_pos = max_speaker_reach_along(room, seat, frame, &layout.speakers[ri], m, u);
         let (off_l, off_r) = if target_h <= t_neg + t_pos {
             if half > t_neg {
                 (-t_neg, -t_neg + target_h)
@@ -188,7 +188,7 @@ fn set_lr_preserving_head(
     dz_lr: f64,
 ) -> DistanceEditOutcome {
     let before = layout.clone();
-    let (room, seat, axis) = (layout.room, layout.seat, layout.mirror_axis());
+    let (room, seat, frame) = (layout.room, layout.seat, layout.aim_frame());
     let (l, r) = (layout.speakers[li].pos, layout.speakers[ri].pos);
     let d_head_h = 0.5 * ((l.x - seat.x).hypot(l.y - seat.y) + (r.x - seat.x).hypot(r.y - seat.y));
     let max_geom_h = (2.0 * (d_head_h * d_head_h - MIN_BISECTOR_M * MIN_BISECTOR_M).max(0.0).sqrt()).max(MIN_HORIZ_M);
@@ -203,8 +203,8 @@ fn set_lr_preserving_head(
         let depth = (d_head_h * d_head_h - half * half).max(0.0).sqrt();
         let (lx, ly) = (seat.x + depth * f.0 - half * u.0, seat.y + depth * f.1 - half * u.1);
         let (rx, ry) = (seat.x + depth * f.0 + half * u.0, seat.y + depth * f.1 + half * u.1);
-        (speaker_fits_at(room, seat, axis, &layout.speakers[li], lx, ly)
-            && speaker_fits_at(room, seat, axis, &layout.speakers[ri], rx, ry))
+        (speaker_fits_at(room, seat, frame, &layout.speakers[li], lx, ly)
+            && speaker_fits_at(room, seat, frame, &layout.speakers[ri], rx, ry))
         .then_some(((lx, ly), (rx, ry)))
     };
 
@@ -293,10 +293,10 @@ pub(super) fn set_head_to_lr_distance(
     }
 
     if layout.seat != before.seat {
-        let (new_axis, new_seat) = (layout.mirror_axis(), layout.seat);
+        let (new_frame, new_seat) = (layout.aim_frame(), layout.seat);
         for (i, sp) in layout.speakers.iter_mut().enumerate() {
             if i != li && i != ri {
-                sp.pos = clamp_speaker_pos(room, new_seat, new_axis, sp, 0.0);
+                sp.pos = clamp_speaker_pos(room, new_seat, new_frame, sp, 0.0);
             }
         }
     }
@@ -377,7 +377,7 @@ fn move_speaker_along_head_ray(
     mirror_lock: bool,
 ) -> DistanceEditOutcome {
     let before = layout.clone();
-    let (room, seat, axis) = (layout.room, layout.seat, layout.mirror_axis());
+    let (room, seat, frame) = (layout.room, layout.seat, layout.aim_frame());
     let sp = layout.speakers[sp_idx];
     let dz = sp.pos.z - seat.z;
     let min_3d = MIN_HORIZ_M.hypot(dz);
@@ -390,12 +390,12 @@ fn move_speaker_along_head_ray(
     type RayPos = ((f64, f64), Option<(f64, f64)>);
     let fits_r = |rad: f64| -> Option<RayPos> {
         let (px, py) = (seat.x + rad * ux, seat.y + rad * uy);
-        if !speaker_fits_at(room, seat, axis, &layout.speakers[sp_idx], px, py) {
+        if !speaker_fits_at(room, seat, frame, &layout.speakers[sp_idx], px, py) {
             return None;
         }
         if let Some(p_idx) = partner {
             let mp = layout.mirror_point(Point3::new(px, py, layout.speakers[p_idx].pos.z));
-            speaker_fits_at(room, seat, axis, &layout.speakers[p_idx], mp.x, mp.y)
+            speaker_fits_at(room, seat, frame, &layout.speakers[p_idx], mp.x, mp.y)
                 .then_some(((px, py), Some((mp.x, mp.y))))
         } else {
             Some(((px, py), None))
@@ -415,13 +415,13 @@ fn move_speaker_along_head_ray(
         let mut probe = sp;
         probe.pos.x = seat.x + target_h * ux;
         probe.pos.y = seat.y + target_h * uy;
-        layout.speakers[sp_idx].pos = clamp_speaker_pos(room, seat, axis, &probe, 0.0);
+        layout.speakers[sp_idx].pos = clamp_speaker_pos(room, seat, frame, &probe, 0.0);
         if let Some(p_idx) = partner {
             let mp = layout.mirror_point(layout.speakers[sp_idx].pos);
             let mut pp = layout.speakers[p_idx];
             pp.pos.x = mp.x;
             pp.pos.y = mp.y;
-            layout.speakers[p_idx].pos = clamp_speaker_pos(room, seat, axis, &pp, 0.0);
+            layout.speakers[p_idx].pos = clamp_speaker_pos(room, seat, frame, &pp, 0.0);
         }
     }
 

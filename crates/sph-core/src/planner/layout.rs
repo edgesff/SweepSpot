@@ -419,11 +419,11 @@ impl Layout {
     pub fn clamp_into_room(&mut self) {
         self.room = self.room.normalized();
         self.seat = self.room.clamp(self.seat, 0.05);
-        let axis = self.mirror_axis();
+        let frame = self.aim_frame();
         let room = self.room;
         let seat = self.seat;
         for sp in &mut self.speakers {
-            sp.pos = clamp_speaker_pos(room, seat, axis, sp, 0.0);
+            sp.pos = clamp_speaker_pos(room, seat, frame, sp, 0.0);
         }
         for o in &mut self.objects {
             *o = o.clamped(room);

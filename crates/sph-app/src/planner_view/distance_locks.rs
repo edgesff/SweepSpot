@@ -2,7 +2,7 @@
 
 use super::{clamp_xy, object_index, WALL_MARGIN_M};
 use sph_core::channels::Role;
-use sph_core::planner::{clamp_speaker_pos, Layout, PlannedSpeaker, RoomObject};
+use sph_core::planner::{clamp_speaker_pos, AimFrame, Layout, PlannedSpeaker, RoomObject};
 use sph_core::room::{Point3, RoomDims};
 use std::f64::consts::PI;
 
@@ -96,7 +96,7 @@ pub(super) fn seat_fits_at(room: RoomDims, seat: Point3, x: f64, y: f64) -> bool
 pub(super) fn speaker_fits_at(
     room: RoomDims,
     seat: Point3,
-    axis: (f64, f64),
+    frame: AimFrame,
     sp: &PlannedSpeaker,
     x: f64,
     y: f64,
@@ -104,7 +104,7 @@ pub(super) fn speaker_fits_at(
     let mut probe = *sp;
     probe.pos.x = x;
     probe.pos.y = y;
-    let clamped = clamp_speaker_pos(room, seat, axis, &probe, 0.0);
+    let clamped = clamp_speaker_pos(room, seat, frame, &probe, 0.0);
     (clamped.x - x).hypot(clamped.y - y) <= FIT_TOL_M
 }
 
@@ -187,7 +187,7 @@ pub(super) fn translate_group(
     }
     let room = layout.room;
     let base_seat = layout.seat;
-    let axis = layout.mirror_axis();
+    let frame = layout.aim_frame();
     let fits = |dx: f64, dy: f64| -> bool {
         let seat_cand =
             if include_seat { Point3::new(base_seat.x + dx, base_seat.y + dy, base_seat.z) } else { base_seat };
@@ -196,7 +196,7 @@ pub(super) fn translate_group(
         }
         speaker_indices.iter().all(|&i| {
             let sp = &layout.speakers[i];
-            speaker_fits_at(room, seat_cand, axis, sp, sp.pos.x + dx, sp.pos.y + dy)
+            speaker_fits_at(room, seat_cand, frame, sp, sp.pos.x + dx, sp.pos.y + dy)
         })
     };
 
@@ -257,11 +257,11 @@ pub(super) fn translate_group(
         clamp_speaker_z_to_ceiling(room, &mut layout.speakers[i]);
     }
     if include_seat {
-        let new_axis = layout.mirror_axis();
+        let new_frame = layout.aim_frame();
         let new_seat = layout.seat;
         for (i, sp) in layout.speakers.iter_mut().enumerate() {
             if !speaker_indices.contains(&i) {
-                sp.pos = clamp_speaker_pos(room, new_seat, new_axis, sp, 0.0);
+                sp.pos = clamp_speaker_pos(room, new_seat, new_frame, sp, 0.0);
             }
         }
     }
@@ -273,7 +273,7 @@ pub(super) fn translate_group(
 fn orbit_speaker_around_seat(layout: &mut Layout, sp_idx: usize, x: f64, y: f64, mirror_lock: bool) {
     let room = layout.room;
     let seat = layout.seat;
-    let axis = layout.mirror_axis();
+    let frame = layout.aim_frame();
     let cur = layout.speakers[sp_idx].pos;
     let radius = (cur.x - seat.x).hypot(cur.y - seat.y);
     let vx = x - seat.x;
@@ -291,12 +291,12 @@ fn orbit_speaker_around_seat(layout: &mut Layout, sp_idx: usize, x: f64, y: f64,
         let ang = cur_ang + t * d_ang;
         let px = seat.x + radius * ang.cos();
         let py = seat.y + radius * ang.sin();
-        if !speaker_fits_at(room, seat, axis, &layout.speakers[sp_idx], px, py) {
+        if !speaker_fits_at(room, seat, frame, &layout.speakers[sp_idx], px, py) {
             return None;
         }
         if let Some(p_idx) = partner {
             let mp = layout.mirror_point(Point3::new(px, py, layout.speakers[p_idx].pos.z));
-            if !speaker_fits_at(room, seat, axis, &layout.speakers[p_idx], mp.x, mp.y) {
+            if !speaker_fits_at(room, seat, frame, &layout.speakers[p_idx], mp.x, mp.y) {
                 return None;
             }
             Some(((px, py), Some((mp.x, mp.y))))
@@ -349,11 +349,11 @@ pub(super) fn apply_item_move_with_locks(
         let (nx, ny) = clamp_xy(layout.room, x, y);
         layout.seat.x = nx;
         layout.seat.y = ny;
-        let axis = layout.mirror_axis();
+        let frame = layout.aim_frame();
         let room = layout.room;
         let seat = layout.seat;
         for sp in &mut layout.speakers {
-            sp.pos = clamp_speaker_pos(room, seat, axis, sp, 0.0);
+            sp.pos = clamp_speaker_pos(room, seat, frame, sp, 0.0);
         }
         return;
     }
@@ -383,12 +383,12 @@ pub(super) fn apply_item_move_with_locks(
         return;
     }
 
-    let axis = layout.mirror_axis();
+    let frame = layout.aim_frame();
     let partner = if mirror_lock { layout.mirror_of(sp_idx) } else { None };
     let mut probe = layout.speakers[sp_idx];
     probe.pos.x = x;
     probe.pos.y = y;
-    let clamped = clamp_speaker_pos(layout.room, layout.seat, axis, &probe, 0.0);
+    let clamped = clamp_speaker_pos(layout.room, layout.seat, frame, &probe, 0.0);
     let mirrored = layout.mirror_point(clamped);
     layout.speakers[sp_idx].pos.x = clamped.x;
     layout.speakers[sp_idx].pos.y = clamped.y;
@@ -396,7 +396,7 @@ pub(super) fn apply_item_move_with_locks(
         let mut partner_probe = layout.speakers[partner];
         partner_probe.pos.x = mirrored.x;
         partner_probe.pos.y = mirrored.y;
-        let mc = clamp_speaker_pos(layout.room, layout.seat, axis, &partner_probe, 0.0);
+        let mc = clamp_speaker_pos(layout.room, layout.seat, frame, &partner_probe, 0.0);
         layout.speakers[partner].pos.x = mc.x;
         layout.speakers[partner].pos.y = mc.y;
     }

@@ -10,8 +10,8 @@
 
 use super::reflections::{objects_blocking_segment, taker_material, DirectObstacle};
 use super::{
-    listener_facing_by, snap8, speaker_axis_3d, wall_from_side, Dir, ObjectKind, Panel, PlannedSpeaker, RoomObject,
-    Wall, EARLY_REFLECTION_MS, SPEED_OF_SOUND,
+    speaker_axis_3d, wall_from_side, AimFrame, ObjectKind, Panel, PlannedSpeaker, RoomObject, Wall,
+    EARLY_REFLECTION_MS, SPEED_OF_SOUND,
 };
 use crate::acoustics::{Material, AIR_M, BANDS_HZ, CEILING, PANELS, WALLS};
 use crate::floor_covering::FloorCovering;
@@ -196,13 +196,13 @@ impl Accum {
 pub(super) fn eval_speaker_early_reflections(
     env: &ReflectionEnv<'_>,
     seat: Point3,
-    axis: Dir,
+    frame: AimFrame,
     sp: &PlannedSpeaker,
 ) -> EarlyReflections {
     let room = env.room;
     let s = sp.pos;
     let direct = s.dist(&seat);
-    let sp_axis = speaker_axis_3d(room, seat, axis, sp);
+    let sp_axis = speaker_axis_3d(room, seat, frame, sp);
     let mut acc = Accum::new();
 
     // 1. All visible vertical wall segments (side walls, rear wall behind seat, front wall, alcoves).
@@ -399,7 +399,7 @@ pub(super) fn eval_reflections_score(
     if !env.include {
         return None;
     }
-    let axis = snap8(listener_facing_by(seat, speakers, &pos_of));
+    let frame = AimFrame::of(env.room, seat, speakers, &pos_of);
     let mut sum = 0.0;
     let mut count = 0usize;
     for (idx, sp) in speakers.iter().enumerate() {
@@ -407,7 +407,7 @@ pub(super) fn eval_reflections_score(
             continue;
         }
         let probe = sp.at_pos(pos_of(idx));
-        sum += eval_speaker_early_reflections(env, seat, axis, &probe).quality();
+        sum += eval_speaker_early_reflections(env, seat, frame, &probe).quality();
         count += 1;
     }
     (count > 0).then(|| sum / count as f64)

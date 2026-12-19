@@ -175,7 +175,7 @@ fn auto_place_keeps_the_seat_and_speakers_off_furniture() {
         }
     }
     for sp in &opt.speakers {
-        assert!(speaker_clear_of_objects(opt.room, &opt.objects, opt.seat, opt.mirror_axis(), sp), "{sp:?}");
+        assert!(speaker_clear_of_objects(opt.room, &opt.objects, opt.seat, opt.aim_frame(), sp), "{sp:?}");
     }
     // A speaker that starts inside a desk is moved off it.
     let mut stuck = free.clone();
@@ -186,7 +186,7 @@ fn auto_place_keeps_the_seat_and_speakers_off_furniture() {
     stuck.objects.push(RoomObject::new(ObjectKind::Desk, p.x, p.y));
     assert!(blocked_by_objects(&stuck));
     let opt = optimize(&stuck, OptimizeWhat { seat: false, mains: false, subs: true }, &cancel).unwrap();
-    assert!(speaker_clear_of_objects(opt.room, &opt.objects, opt.seat, opt.mirror_axis(), &opt.speakers[2]));
+    assert!(speaker_clear_of_objects(opt.room, &opt.objects, opt.seat, opt.aim_frame(), &opt.speakers[2]));
     assert!(!blocked_by_objects(&opt));
     stuck.speakers[2].pinned = true; // pinned: left where it is, so nothing to free
     assert!(!blocked_by_objects(&stuck));
@@ -1058,19 +1058,19 @@ fn room_kernel_cache_follows_the_air_gap_behind_a_panel() {
 fn a_speaker_keeps_off_the_air_gap_behind_a_panel() {
     let room = living_room();
     let lay = Layout::preset(room, LayoutPreset::Stereo);
-    let axis = lay.mirror_axis();
+    let frame = lay.aim_frame();
     let flush = RoomObject::sized(ObjectKind::Panel10, 0.0, 2.0, 0.10, 0.60);
     let spaced = RoomObject { air_gap: Some(0.30), ..flush };
     // A subwoofer 45 cm from the wall beside the panel: clear of the flush panel, not of one
     // whose front face is 40 cm out.
     let mut sub = PlannedSpeaker::new(Role::Sub, Point3::new(0.45, 2.3, 0.3));
     sub.pos.x = 0.10 + 0.5 * sub.depth().max(0.24) + 0.05;
-    assert!(speaker_clear_of_objects(room, &[flush], lay.seat, axis, &sub));
-    assert!(!speaker_clear_of_objects(room, &[spaced], lay.seat, axis, &sub));
+    assert!(speaker_clear_of_objects(room, &[flush], lay.seat, frame, &sub));
+    assert!(!speaker_clear_of_objects(room, &[spaced], lay.seat, frame, &sub));
     // The same panel standing free keeps only its own footprint clear.
     let free = RoomObject { x: 2.0, ..spaced };
     sub.pos.x = 2.10 + 0.5 * sub.depth().max(0.24) + 0.05;
-    assert!(speaker_clear_of_objects(room, &[free], lay.seat, axis, &sub));
+    assert!(speaker_clear_of_objects(room, &[free], lay.seat, frame, &sub));
 }
 
 #[test]

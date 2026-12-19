@@ -123,10 +123,10 @@ pub(super) fn movable_clear_of_objects(layout: &Layout, room: RoomDims, what: Op
             return false;
         }
     }
-    let axis = layout.mirror_axis();
+    let frame = layout.aim_frame();
     layout.speakers.iter().all(|sp| {
         let moved = !sp.pinned && !sp.disabled && if sp.role.is_sub() { what.subs } else { what.mains };
-        !moved || speaker_clear_of_objects(room, &layout.objects, layout.seat, axis, sp)
+        !moved || speaker_clear_of_objects(room, &layout.objects, layout.seat, frame, sp)
     })
 }
 
@@ -148,7 +148,7 @@ pub(super) fn candidate_valid(layout: &Layout, room: RoomDims, what: OptimizeWha
     {
         return false;
     }
-    let mut facing: Option<Dir> = None;
+    let mut frame: Option<AimFrame> = None;
     for sp in &layout.speakers {
         let p = sp.pos;
         let moved =
@@ -158,14 +158,7 @@ pub(super) fn candidate_valid(layout: &Layout, room: RoomDims, what: OptimizeWha
         {
             return false;
         }
-        if moved
-            && !cabinet_fits_oriented(
-                room,
-                seat,
-                *facing.get_or_insert_with(|| snap8(listener_facing(seat, &layout.speakers))),
-                sp,
-            )
-        {
+        if moved && !cabinet_fits_oriented(room, seat, *frame.get_or_insert_with(|| layout.aim_frame()), sp) {
             return false;
         }
         let min_sep = if moved { 0.7 } else { 0.6 };
@@ -174,7 +167,7 @@ pub(super) fn candidate_valid(layout: &Layout, room: RoomDims, what: OptimizeWha
         }
         // Front speakers stay at least 0.5 m in front of the listener (whichever way it faces).
         if is_front_main(sp.role) && (what.mains || what.seat) {
-            let axis = facing.get_or_insert_with(|| snap8(listener_facing(seat, &layout.speakers)));
+            let axis = frame.get_or_insert_with(|| layout.aim_frame()).listener;
             if (p.x - seat.x) * axis.0 + (p.y - seat.y) * axis.1 < 0.5 - 1e-9 {
                 return false;
             }

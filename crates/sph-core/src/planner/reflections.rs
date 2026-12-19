@@ -419,6 +419,7 @@ pub(super) fn compute_reflections(
     let mut out = Vec::new();
     let facing = listener_facing(seat, speakers);
     let axis = snap8(facing);
+    let frame = AimFrame::of(room, seat, speakers, |i| speakers[i].pos);
     let walls = room.wall_segments();
     // The wall each wall panel is mounted on and where that wall is, worked out the first time
     // it is asked for: the objects stay as they are for every speaker and wall.
@@ -430,7 +431,7 @@ pub(super) fn compute_reflections(
             continue;
         }
         let s = sp.pos;
-        let sp_axis = speaker_axis_3d(room, seat, axis, sp);
+        let sp_axis = speaker_axis_3d(room, seat, frame, sp);
         let direct = s.dist(&seat);
         let in_front = (s.x - seat.x) * facing.0 + (s.y - seat.y) * facing.1 > 0.0;
         // The panels whose front face already has a reflection of this speaker.

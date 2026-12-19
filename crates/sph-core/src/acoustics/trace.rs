@@ -3,7 +3,7 @@
 use super::report::tips;
 use super::scene::{safe_room, wall_from_side};
 use super::*;
-use crate::planner::{speaker_axis_3d, Dir, Layout, PlannedSpeaker};
+use crate::planner::{speaker_axis_3d, AimFrame, Layout, PlannedSpeaker};
 use crate::rng::Rng;
 use crate::sim::directivity;
 use std::f64::consts::PI;
@@ -335,7 +335,7 @@ fn simulate_speaker(
     idx: usize,
     sp: &PlannedSpeaker,
     seat: V3,
-    facing_axis: Dir,
+    frame: AimFrame,
     opts: &SimOptions,
     t_max: f64,
     norm_g: &Bands,
@@ -347,7 +347,7 @@ fn simulate_speaker(
     scene.make_room_for(s);
     scene.make_room_for(seat);
     let d = dist(s, seat).max(0.05);
-    let ax = speaker_axis_3d(scene.dims, to_point(seat), facing_axis, sp);
+    let ax = speaker_axis_3d(scene.dims, to_point(seat), frame, sp);
     let axis = [ax.0, ax.1, ax.2];
     let to_seat = unit3(sub(seat, s));
     let direct_theta = dot(to_seat, axis).clamp(-1.0, 1.0).acos();
@@ -450,7 +450,7 @@ pub fn simulate(layout: &Layout, opts: &SimOptions, cancel: &AtomicBool) -> Opti
     let (absorption, surface) = scene.absorption();
     let t_max = (1.2 * eyring.iter().copied().fold(0.0, f64::max)).clamp(0.3, 6.0);
     let norm_g = dir_mean();
-    let facing_axis = layout.mirror_axis();
+    let frame = layout.aim_frame();
     let mains: Vec<(usize, PlannedSpeaker)> = layout
         .speakers
         .iter()
@@ -473,7 +473,7 @@ pub fn simulate(layout: &Layout, opts: &SimOptions, cancel: &AtomicBool) -> Opti
                     chunk
                         .iter()
                         .map(|(i, sp)| {
-                            simulate_speaker(scene, *i, sp, seat, facing_axis, opts, t_max, norm_g, eyring, cancel)
+                            simulate_speaker(scene, *i, sp, seat, frame, opts, t_max, norm_g, eyring, cancel)
                         })
                         .collect::<Vec<_>>()
                 })
