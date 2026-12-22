@@ -4,7 +4,7 @@ members = ["crates/sph-core", "crates/sph-audio", "crates/sph-ui", "crates/sph-a
 default-members = ["crates/sph-app"]
 
 [workspace.package]
-version = "0.3.1"
+version = "0.3.2"
 edition = "2021"
 rust-version = "1.96"
 license = "PolyForm-Noncommercial-1.0.0"

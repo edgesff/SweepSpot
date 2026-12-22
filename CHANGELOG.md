@@ -4,19 +4,31 @@ All notable changes to this project are documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.2] - 2026-12-22
+
+### Added
+
+- **Custom names for speakers, seat, and room elements** (#35): assign custom names to any speaker, subwoofer, listening seat, piece of furniture, opening, or acoustic panel in Properties; names carry through floor-plan labels, cards, the subwoofer panel, map captions, bass curves, and reflection descriptions. Clearing the field restores the default name.
+- **Wall openings** (#30): add a doorless pass-through opening to another room (up to full ceiling height) with no door leaf or swing zone—modeled in 3D cutouts, ray tracing, modal damping, room tips, and acoustic-panel placement.
+- **Ceiling–wall soffit bass traps** (#32): add horizontal soffit bass traps along ceiling–wall corners with no floor footprint, cross-section-scaled low-frequency damping, and dedicated plan/3D drawing, or switch existing soffit traps between vertical corner and ceiling–wall mounting in Properties.
+- **Soffit bass trap mounting height** (#31): set how high a vertical corner bass trap starts above the floor (for example, in the upper half of a corner), clamped cleanly under flat or sloped ceilings with exposed top and bottom faces modeled.
+- **Dining tables, chairs, bookshelves, and interior walls** (#33): new room elements for dining tables (open underneath, supports lifted speakers), chairs (seat may sit on them, speakers stay off), loaded bookshelves (higher scattering than smooth cabinets), and interior partition walls (full ceiling height by default, or lower for a half-wall; blocks sound and reflects early reflections).
+- **Speaker dimensions & acoustic axis** (#34): enter external cabinet height, width, and depth, horizontal and vertical acoustic-axis offsets on the front baffle (plus optional woofer offset for towers), and mounting height from the floor to the cabinet bottom—with mirror-lock support and rectangular subwoofer sizing. Toe-in and tilt controls are also labeled `H ANGLE (TOE-IN)` and `V ANGLE (TILT)`.
+- **Auto-place settings pop-up** (by Ben Diss, @bjdiss, #36): a button beside Auto-place opens its settings, where you can change speaker spacing, listening-triangle ratio, side-wall clearance, front-zone depth, centering tolerance, sofa and wall seat clearance, and door-to-seat walkway width. Settings are saved only when changed.
 
 ### Changed
 
-- **Auto-place keeps the room usable**: it now looks for the best sound among layouts you could live with. The speakers stand as wide apart as the room allows, clear of the side walls, in the front third of the room and in the middle, and the seat is about as far from them as they are from each other. The seat is on the sofa or clear of it, not against a wall, and there is a way to walk to it from the door. It faces the wall the speakers stand at (or the corner you chose under Aim at), wherever the chair was. Before, it could bring the speakers within a few feet of each other or turn the room to a corner. The button beside Auto-place opens its settings, where each of these numbers can be changed. A usable layout is taken even if it scores less.
-- **Auto-place finds the panel spots first**: it looks for the best spots for all the acoustic panels together, then moves the panels there. A panel that is already on one of those spots stays, and the others go a short way.
-- **Pin what Auto-place must leave**: the Speakers, Sub, Seat and Treatment switches are gone. Auto-place moves the seat, speakers, subwoofers and acoustic panels that are not pinned (Pin in place in Properties). When everything is pinned or disabled, the button is greyed out and says so.
+- **Auto-place keeps the room usable** (by Ben Diss, @bjdiss, #36): searches for the best sound only among layouts you could live with—speakers wide apart, clear of the side walls, in the front third and centered; the seat about as far from them as they are from each other, on the sofa or clear of it, off the walls, and reachable from each door; facing the wall the speakers stand at (or the corner chosen under Aim at). A usable layout is taken even if it scores less.
+- **Auto-place finds the panel spots first** (by Ben Diss, @bjdiss, #36): finds the best spots for all acoustic panels together before moving them. A panel already on one of those spots stays, and the others move a short way.
+- **Pin what Auto-place must leave** (by Ben Diss, @bjdiss, #36): the Speakers, Sub, Seat, and Treatment switches from #26 are removed. Auto-place moves the seat, speakers, subwoofers, and acoustic panels that are not pinned (group pinning now includes acoustic panels). When everything is pinned or disabled, the button is greyed out and says why. Legacy `auto_place` entries in saved files are ignored.
 
 ### Fixed
 
-- **Auto-place keeps locked distances**: a Left–Right or Head–Speakers distance locked in Properties now stays as it is when Auto-place runs; with both locked, the listening triangle keeps its size and only moves. Before, Auto-place ignored the locks and could shrink the triangle to a few feet across.
-- **Edits while things glide to their place**: an edit made while Auto-place's result is still moving into place now works on where things are going. Before, it could leave them halfway.
-- **One Tab press per field**: Tab in the room size and Props fields goes straight to the next one. Before, many fields took two presses.
+- **Auto-place keeps locked distances** (by Ben Diss, @bjdiss, #36): a Left–Right or Head–Speakers distance locked in Properties now stays fixed when Auto-place runs; with both locked, the listening triangle keeps its size and moves as a whole (including with speakers at different heights or standing askew).
+- **Wall panels stay clear of wall openings**: Auto-place now treats doorless wall openings like windows and doors, moving existing panels off them instead of leaving them hung across an opening.
+- **Disabled speakers skipped in first reflections** (by Ben Diss, @bjdiss, #36): disabled main speakers are excluded from early-reflection checks.
+- **Edits while things glide into place** (by Ben Diss, @bjdiss, #36): an edit made while Auto-place's result is still moving into place now works from where things are going instead of leaving them halfway, and keeps the completion notice.
+- **One Tab press per field** (by Ben Diss, @bjdiss, #36): Tab in the room size and Properties fields goes straight to the next field instead of taking two presses.
 
 ## [0.3.1] - 2026-12-21
 
