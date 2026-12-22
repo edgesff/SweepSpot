@@ -1,10 +1,11 @@
 //! Auto-place for the acoustic panels: where the panels that are in the plan do the most good.
 //!
 //! The panels first go where the strongest early reflections bounce on their way to the listener,
-//! found as the 3D simulation finds them ([`crate::acoustics`]), one panel at a time. Panels left
-//! over go where they raise the score, or stay where they are. Wall panels go on walls, also those
-//! that stand in the room, and ceiling panels stay on the ceiling; a panel keeps its size, height,
-//! air gap and type.
+//! found as the 3D simulation finds them ([`crate::acoustics`]), one spot at a time. Panels left
+//! over go where they raise the score, or stay where they are. Only when all the spots are known
+//! do the panels go there: one that is on a spot stays, the others go to one nearby. Wall panels
+//! go on walls, also those that stand in the room, and ceiling panels stay on the ceiling; a panel
+//! keeps its size, height, air gap and type.
 //!
 //! A wall panel only goes on open wall: clear of windows, doors, bays, bass traps and other
 //! panels, and not behind or just in front of anything that reaches above its bottom edge.
@@ -40,6 +41,10 @@ pub struct Placement {
     pub panels_moved: usize,
     /// How much weaker the early reflections at the seat are than before, dB (with `panels_moved`).
     pub reflections_drop_db: f64,
+    /// Whether Left, Right and the seat stand as the rules for them say.
+    pub spacing: SpacingFound,
+    /// Whether a subwoofer that stood in the way from a door to the seat no longer does.
+    pub way_cleared: bool,
 }
 
 /// Whether Auto-place may move the object: an active 5/10/15 cm panel that is not pinned.
@@ -71,9 +76,31 @@ fn has_mains(layout: &Layout) -> bool {
 /// [`optimize`] the seat and speakers in `what`, then, with `treatment`, place the panels for
 /// the result. Returns the layout as it is if nothing better is found, `None` if cancelled.
 pub fn auto_place(layout: &Layout, what: OptimizeWhat, treatment: bool, cancel: &AtomicBool) -> Option<Placement> {
-    let unmoved = |layout: Layout| Placement { layout, panels_moved: 0, reflections_drop_db: 0.0 };
-    if !treatment {
-        return optimize(layout, what, cancel).map(unmoved);
+    auto_place_keeping(layout, what, treatment, KeepDistances::default(), None, cancel)
+}
+
+/// [`auto_place`] keeping the distances in `keep` as they are ([`optimize_keeping`]), and to `rules`
+/// for how Left, Right and the seat stand in the room.
+pub fn auto_place_keeping(
+    layout: &Layout,
+    what: OptimizeWhat,
+    treatment: bool,
+    keep: KeepDistances,
+    rules: Option<SpacingRules>,
+    cancel: &AtomicBool,
+) -> Option<Placement> {
+    let search = |layout: &Layout| optimize_spaced(layout, what, keep, rules, cancel);
+    let way_cleared =
+        |now: &Layout| rules.and_then(|r| r.room).is_some_and(|room| usable::way_cleared(layout, now, &room));
+    // With no panel to place, the panels make no difference.
+    if !treatment || !has_mains(layout) || !layout.objects.iter().any(movable_panel) {
+        return search(layout).map(|(layout, spacing)| Placement {
+            way_cleared: way_cleared(&layout),
+            layout,
+            panels_moved: 0,
+            reflections_drop_db: 0.0,
+            spacing,
+        });
     }
     let what = OptimizeWhat { seat: what.seat && !layout.seat_pinned, ..what };
     let here = place_panels(layout, false, cancel)?;
@@ -87,16 +114,23 @@ pub fn auto_place(layout: &Layout, what: OptimizeWhat, treatment: bool, cancel: 
         o.disabled = true;
     }
     let with_panels = |found: Layout| Layout { objects: layout.objects.clone(), ..found };
-    let mut moved = place_panels(&with_panels(optimize(&without, what, cancel)?), true, cancel)?;
+    let (found, mut spacing) = search(&without)?;
+    let mut moved = place_panels(&with_panels(found), true, cancel)?;
     if !movable_clear_of_objects(&moved.layout, room, what) {
         // A panel has nowhere else to go: search around the panels as they are.
-        moved = place_panels(&optimize(layout, what, cancel)?, true, cancel)?;
+        let found;
+        (found, spacing) = search(layout)?;
+        moved = place_panels(&found, true, cancel)?;
     }
     let (old, new) = (analyze(&here.layout).scores.overall, analyze(&moved.layout).scores.overall);
     let freed = !movable_clear_of_objects(layout, room, what) && movable_clear_of_objects(&moved.layout, room, what);
-    if new <= old + MIN_POINTS && !freed {
-        return Some(here);
+    // Keeping to the rules is worth it even if it costs points.
+    let respaced = matches!(spacing, SpacingFound::Set | SpacingFound::Narrower);
+    moved.way_cleared = way_cleared(&moved.layout);
+    if new <= old + MIN_POINTS && !freed && !respaced && !moved.way_cleared {
+        return Some(Placement { spacing, ..here });
     }
+    moved.spacing = spacing;
     // Against the layout as it was, not against the new positions with the old panels.
     moved.reflections_drop_db = reflections_drop(layout, &moved.layout);
     Some(moved)
@@ -112,11 +146,78 @@ fn reflections_drop(before: &Layout, now: &Layout) -> f64 {
     (10.0 * (energy(before) / energy(now)).log10()).max(0.0)
 }
 
-/// Panels that are the same in everything but their place, as indices into the objects: which of
-/// them goes where makes no difference.
+/// Panels that are the same in everything but their place, so which of them goes where makes no
+/// difference to the sound.
 struct Kind {
-    /// Not placed yet.
-    left: Vec<usize>,
+    /// The panels, as indices into the objects.
+    panels: Vec<usize>,
+    /// The spots found for them so far.
+    spots: Vec<RoomObject>,
+}
+
+impl Kind {
+    /// The panel that stands for the next spot in the plan while the spots are looked for.
+    fn next(&self) -> Option<usize> {
+        self.panels.get(self.spots.len()).copied()
+    }
+
+    /// Take `spot` for one of the panels.
+    fn take(&mut self, plan: &mut Layout, spot: RoomObject) {
+        if let Some(k) = self.next() {
+            plan.objects[k] = take_place(&RoomObject { disabled: false, ..plan.objects[k] }, &spot);
+            self.spots.push(spot);
+        }
+    }
+}
+
+/// Which of `panels` (indices into the objects of `layout`) goes to each of `spots`, of which
+/// there are no more than panels. A panel that is on a spot stays; the others are shared out so
+/// that they have a short way to go, first those in `must_move`.
+fn share_out(layout: &Layout, panels: &[usize], spots: &[RoomObject], must_move: &[usize]) -> Vec<usize> {
+    let mut left = panels.to_vec();
+    let mut goes: Vec<Option<usize>> = spots
+        .iter()
+        .map(|spot| {
+            let i = left.iter().position(|&k| same_place(&layout.objects[k], spot))?;
+            Some(left.remove(i))
+        })
+        .collect();
+    let open: Vec<usize> = (0..spots.len()).filter(|&i| goes[i].is_none()).collect();
+    left.sort_by_key(|k| !must_move.contains(k));
+    let mut over = left.split_off(open.len().min(left.len()));
+    let way = |k: usize, i: usize| centres_apart(&layout.objects[k], &spots[i]);
+    // Any way round to begin with, then swap two of them for as long as that is shorter.
+    let mut swapped = true;
+    while swapped {
+        swapped = false;
+        for a in 0..left.len() {
+            for b in a + 1..left.len() {
+                let now = way(left[a], open[a]) + way(left[b], open[b]);
+                if way(left[b], open[a]) + way(left[a], open[b]) < now - 1e-9 {
+                    left.swap(a, b);
+                    swapped = true;
+                }
+            }
+            // One that is left over goes instead if it is nearer.
+            for other in &mut over {
+                let alike = must_move.contains(other) == must_move.contains(&left[a]);
+                if alike && way(*other, open[a]) < way(left[a], open[a]) - 1e-9 {
+                    std::mem::swap(other, &mut left[a]);
+                    swapped = true;
+                }
+            }
+        }
+    }
+    for (&i, &k) in open.iter().zip(&left) {
+        goes[i] = Some(k);
+    }
+    goes.into_iter().flatten().collect()
+}
+
+/// How far the middles of two objects are apart on the floor plan, m.
+fn centres_apart(a: &RoomObject, b: &RoomObject) -> f64 {
+    let ((ax, ay), (bx, by)) = (a.centre(), b.centre());
+    (ax - bx).hypot(ay - by)
 }
 
 /// Place the movable panels of `layout` ([`movable_panel`]). `people_moved`: the seat or the
@@ -142,112 +243,123 @@ fn try_to_place(
 ) -> Option<Result<Placement, usize>> {
     let room = safe_room(layout.room);
     let is_free = |plan: &Layout, o: &RoomObject| is_free(plan, room, o, people_moved);
-    let unmoved = Placement { layout: layout.clone(), panels_moved: 0, reflections_drop_db: 0.0 };
+    let spacing = SpacingFound::Kept;
+    let unmoved =
+        Placement { layout: layout.clone(), panels_moved: 0, reflections_drop_db: 0.0, spacing, way_cleared: false };
     let movable: Vec<usize> =
         (0..layout.objects.len()).filter(|k| !fixed.contains(k) && movable_panel(&layout.objects[*k])).collect();
     if movable.is_empty() || !has_mains(layout) {
         return Some(Ok(unmoved));
     }
-    let off_the_wall = |k: usize| panel_off_the_wall(room, &layout.objects[k]);
     let ears = Ears::new(layout, room);
-    // The plan without them; a panel comes back once it has its place.
+    // The plan without them; a panel comes back for each spot that is found.
     let mut plan = layout.clone();
     for &k in &movable {
         plan.objects[k].disabled = true;
     }
+    // Those that cannot stay: standing in the room, over a window or a door, or in the way of
+    // something that stays.
+    let must_move: Vec<usize> = movable
+        .iter()
+        .copied()
+        .filter(|&k| {
+            let o = &layout.objects[k];
+            !(is_free(&plan, o) && (o.is_ceiling_panel() || !over_opening(&plan, room, o)))
+        })
+        .collect();
     let mut kinds: Vec<Kind> = Vec::new();
     for &k in &movable {
-        match kinds.iter_mut().find(|kind| same_panel(&layout.objects[kind.left[0]], &layout.objects[k])) {
-            Some(kind) => kind.left.push(k),
-            None => kinds.push(Kind { left: vec![k] }),
+        match kinds.iter_mut().find(|kind| same_panel(&layout.objects[kind.panels[0]], &layout.objects[k])) {
+            Some(kind) => kind.panels.push(k),
+            None => kinds.push(Kind { panels: vec![k], spots: Vec::new() }),
         }
     }
+    // Where panels of a kind are now, if one can stay there.
+    let homes = |plan: &Layout, kind: &Kind| -> Vec<RoomObject> {
+        let can_stay = kind.panels.iter().filter(|&k| !must_move.contains(k)).map(|&k| layout.objects[k]);
+        can_stay.filter(|o| !kind.spots.iter().any(|s| same_place(s, o)) && is_free(plan, o)).collect()
+    };
 
-    // 1. One panel at a time to where it takes away the most reflected energy.
+    // 1. One spot at a time, where a panel takes away the most reflected energy.
     loop {
         let reflections = ears.reflections(&plan);
         let energy = ears.energy(&reflections);
-        let mut best: Option<(f64, usize, usize, RoomObject)> = None;
+        let mut best: Option<(f64, usize, RoomObject)> = None;
         for (i, kind) in kinds.iter().enumerate() {
-            let Some(&first) = kind.left.first() else { continue };
+            let Some(k) = kind.next() else { continue };
             if cancel.load(Ordering::Relaxed) {
                 return None;
             }
-            let panel = RoomObject { disabled: false, ..layout.objects[first] };
-            let mut spots: Vec<(f64, usize, RoomObject)> = kind
-                .left
-                .iter()
-                .filter(|&&k| !off_the_wall(k))
-                .map(|&k| (0.0, k, RoomObject { disabled: false, ..layout.objects[k] }))
-                .filter(|(_, _, o)| is_free(&plan, o))
-                .collect();
+            let mut spots: Vec<(f64, RoomObject)> = homes(&plan, kind).into_iter().map(|o| (0.0, o)).collect();
             spots.extend(
-                reflection_spots(&plan, room, &panel, &reflections)
+                reflection_spots(&plan, room, &layout.objects[k], &reflections)
                     .into_iter()
-                    .map(|(off, o)| (MOVING + off, first, o)),
+                    .map(|(off, o)| (MOVING + off, o)),
             );
-            for (cost, k, spot) in spots {
+            for (cost, spot) in spots {
+                if cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
                 let gain = energy - ears.energy(&ears.reflections(&with(&plan, k, spot)));
                 if gain >= MIN_GAIN && best.as_ref().is_none_or(|b| gain - cost > b.0 + 1e-9) {
-                    best = Some((gain - cost, i, k, spot));
+                    best = Some((gain - cost, i, spot));
                 }
             }
         }
-        let Some((_, i, k, spot)) = best else { break };
-        // Of the panels of this kind, the nearest one goes there, first of those that have to move.
-        let distance = |&k: &usize| {
-            let (a, b) = (layout.objects[k].centre(), spot.centre());
-            (a.0 - b.0).hypot(a.1 - b.1)
-        };
-        let stays = same_place(&layout.objects[k], &spot);
-        let left = &mut kinds[i].left;
-        let goes = if stays {
-            k
-        } else {
-            *left
-                .iter()
-                .min_by(|a, b| off_the_wall(**b).cmp(&off_the_wall(**a)).then(distance(a).total_cmp(&distance(b))))?
-        };
-        left.retain(|&other| other != goes);
-        plan.objects[goes] = take_place(&layout.objects[goes], &spot);
+        let Some((_, i, spot)) = best else { break };
+        kinds[i].take(&mut plan, spot);
     }
 
-    // 2. The others where they raise the score, if that is worth a move. Those that have to move
-    // come last, so that they do not take the place of one that can stay.
-    let mut left: Vec<usize> = kinds.into_iter().flat_map(|kind| kind.left).collect();
-    left.sort_by_key(|&k| off_the_wall(k));
-    for k in left {
-        if cancel.load(Ordering::Relaxed) {
-            return None;
-        }
-        let here = RoomObject { disabled: false, ..layout.objects[k] };
-        let score = |o: RoomObject| quick_score(&with(&plan, k, o), room);
-        let stays = !off_the_wall(k) && is_free(&plan, &here);
-        let mut best = (if stays { score(here) + MIN_POINTS } else { f64::NEG_INFINITY }, here);
-        let mut scored = Vec::new();
-        for spot in spare_spots(&plan, room, &here) {
-            if cancel.load(Ordering::Relaxed) {
-                return None;
+    // 2. Spots for the others: where they are, or where they raise the score if that is worth a
+    // move. Those that have to move come last, so that they do not take the place of one that can
+    // stay.
+    for last in [false, true] {
+        for kind in &mut kinds {
+            while let Some(k) = kind.next() {
+                if cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+                let homes = homes(&plan, kind);
+                if homes.is_empty() && !last {
+                    break;
+                }
+                let score = |o: RoomObject| quick_score(&with(&plan, k, o), room);
+                let mut scored: Vec<(f64, RoomObject)> = homes.iter().map(|&o| (score(o) + MIN_POINTS, o)).collect();
+                for spot in spare_spots(&plan, room, &layout.objects[k]) {
+                    if cancel.load(Ordering::Relaxed) {
+                        return None;
+                    }
+                    scored.push((score(spot), spot));
+                }
+                let best = scored.iter().copied().reduce(|a, b| if b.0 > a.0 { b } else { a });
+                // Those that have no spot yet, first of all the ones that cannot stay.
+                let goes = share_out(layout, &kind.panels, &kind.spots, &must_move);
+                let mut waiting: Vec<usize> = kind.panels.iter().copied().filter(|k| !goes.contains(k)).collect();
+                if waiting.iter().any(|k| must_move.contains(k)) {
+                    waiting.retain(|k| must_move.contains(k));
+                }
+                // No place is left for one of them.
+                let Some(best) = best else { return Some(Err(*waiting.first()?)) };
+                let spot = if homes.is_empty() {
+                    // One has to go somewhere: to the nearest of the spots that are about as good.
+                    let away = |o: &RoomObject| {
+                        waiting.iter().map(|&k| centres_apart(&layout.objects[k], o)).fold(f64::INFINITY, f64::min)
+                    };
+                    let good = scored.into_iter().filter(|s| s.0 >= best.0 - MIN_POINTS);
+                    good.min_by(|a, b| away(&a.1).total_cmp(&away(&b.1))).unwrap_or(best).1
+                } else {
+                    best.1
+                };
+                kind.take(&mut plan, spot);
             }
-            let points = score(spot);
-            scored.push((points, spot));
-            if points > best.0 {
-                best = (points, spot);
-            }
         }
-        if off_the_wall(k) {
-            // It has to go somewhere: to the nearest of the spots that are about as good.
-            let away = |o: &RoomObject| {
-                let (a, b) = (here.centre(), o.centre());
-                (a.0 - b.0).hypot(a.1 - b.1)
-            };
-            let good = scored.into_iter().filter(|s| s.0 >= best.0 - MIN_POINTS);
-            best = good.min_by(|a, b| away(&a.1).total_cmp(&away(&b.1))).unwrap_or(best);
+    }
+
+    // 3. The panels go to the spots.
+    for kind in &kinds {
+        for (&spot, k) in kind.spots.iter().zip(share_out(layout, &kind.panels, &kind.spots, &must_move)) {
+            plan.objects[k] = take_place(&layout.objects[k], &spot);
         }
-        if best.0 == f64::NEG_INFINITY && is_free(&without(layout, k), &here) {
-            return Some(Err(k));
-        }
-        plan.objects[k] = take_place(&layout.objects[k], &best.1);
     }
 
     let moved = movable.iter().filter(|&&k| !same_place(&layout.objects[k], &plan.objects[k])).count();
@@ -258,16 +370,16 @@ fn try_to_place(
     let (before, after) = (energy(layout), energy(&plan));
     let worth_it = before - after >= MIN_GAIN
         || (after - before < MIN_GAIN && quick_score(&plan, room) > quick_score(layout, room) + MIN_POINTS)
-        // A panel was not on a wall, or something else is where it was.
+        // A panel could not stay where it was.
         || movable.iter().any(|&k| {
             !same_place(&layout.objects[k], &plan.objects[k])
-                && (off_the_wall(k) || !is_free(&without(layout, k), &layout.objects[k]))
+                && (must_move.contains(&k) || !is_free(&without(layout, k), &layout.objects[k]))
         });
     if !worth_it {
         return Some(Ok(unmoved));
     }
     let reflections_drop_db = reflections_drop(layout, &plan);
-    Some(Ok(Placement { layout: plan, panels_moved: moved, reflections_drop_db }))
+    Some(Ok(Placement { layout: plan, panels_moved: moved, reflections_drop_db, spacing, way_cleared: false }))
 }
 
 /// `layout` with the object `k` left out of account.
@@ -591,6 +703,42 @@ fn is_clear(plan: &Layout, room: RoomDims, o: &RoomObject) -> bool {
             && (seg.coord() - coord).abs() < 1e-3
             && open_stretches(plan, room, o, seg).iter().any(|&(a, b)| from >= a - 1e-3 && to <= b + 1e-3)
     })
+}
+
+/// Whether the wall panel `o`, not in `plan` yet, hangs over a window, a door or the glass of a
+/// bay, or on no wall at all. Furniture in front of it does not matter: it was hung there by hand.
+fn over_opening(plan: &Layout, room: RoomDims, o: &RoomObject) -> bool {
+    let Some((wall, coord)) = backing_wall_coord(room, o) else { return true };
+    let (across, along) = if matches!(wall, Wall::Left | Wall::Right) { (0, 1) } else { (1, 0) };
+    let (from, to) = if along == 1 { (o.y, o.y + o.d) } else { (o.x, o.x + o.w) };
+    let glass = room.wall_segments().iter().any(|seg| {
+        let (lo, hi) = seg.span();
+        let same = seg.is_axis() && wall_from_side(seg.side) == wall && (seg.coord() - coord).abs() < 1e-3;
+        seg.bay && same && from < hi - 1e-3 && to > lo + 1e-3
+    });
+    let (bottom, top) = mounting(room, o).panel_z();
+    let covers = |(lo, hi): ([f64; 3], [f64; 3])| {
+        lo[across] < coord + IN_FRONT_M
+            && hi[across] > coord - IN_FRONT_M
+            && from < hi[along] - 1e-3
+            && to > lo[along] + 1e-3
+            && bottom < hi[2] - 0.01
+            && top > lo[2] + 0.01
+    };
+    glass
+        || plan.objects.iter().filter(|other| !other.disabled).any(|other| match other.kind {
+            ObjectKind::Window => {
+                crate::openings::window_wall(room, other) == Some(wall)
+                    && crate::openings::window_box(room, other).is_some_and(covers)
+            }
+            ObjectKind::Door => {
+                let c = other.clamped(room);
+                let top = crate::openings::door_top(room, &c);
+                crate::openings::door_wall(room, other) == Some(wall)
+                    && covers(([c.x, c.y, 0.0], [c.x + c.w, c.y + c.d, top]))
+            }
+            _ => false,
+        })
 }
 
 /// Whether `o` is clear of the seat and of every speaker: by the distance that the search for

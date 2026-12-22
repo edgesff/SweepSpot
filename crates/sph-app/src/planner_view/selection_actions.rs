@@ -10,9 +10,10 @@ pub(super) use super::item_edits::{
 };
 use super::selection::prepare_cards_update;
 use super::{
-    apply_item_move_with_locks, build_selection_card_with_locks, commit_edit, group_actions, item_count, item_locks,
-    item_ops, object_index, orientation_of, prepare_full_patch, prepare_guides_and_markers, prepare_items_update,
-    request_heatmap, schedule_save, shift_axis_locks_removed, sub_controls, toe_controls, Controller, UiPatch,
+    apply_item_move_with_locks, build_selection_card_with_locks, commit_edit, finish_move, group_actions, item_count,
+    item_locks, item_ops, object_index, orientation_of, prepare_full_patch, prepare_guides_and_markers,
+    prepare_items_update, request_heatmap, schedule_save, shift_axis_locks_removed, sub_controls, toe_controls,
+    Controller, UiPatch,
 };
 use crate::{AppWindow, Planner};
 use slint::ComponentHandle;
@@ -70,6 +71,7 @@ pub(super) fn multi_delete_note(count: usize) -> Option<String> {
 }
 
 pub(super) fn remove_items_in_order(ctrl: &Rc<RefCell<Controller>>, indices: Vec<usize>) {
+    finish_move(ctrl);
     let (ui, patch, note) = {
         let mut c = ctrl.borrow_mut();
         let prev = c.layout.clone();

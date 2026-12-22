@@ -47,35 +47,25 @@ pub(super) fn prepare_analysis_patch(c: &Controller) -> AnalysisPatch {
     }
 }
 
-/// Why Auto-place has nothing to move of the main speakers, the subwoofers, the seat and the
-/// acoustic panels; empty for those it can move.
-pub(super) fn auto_place_why(layout: &Layout) -> [&'static str; 4] {
-    let none = OptimizeWhat { seat: false, mains: false, subs: false };
-    let unless = |what: OptimizeWhat, treatment: bool, why: &'static str| {
-        if anything_to_place(layout, what, treatment) {
-            ""
-        } else {
-            why
-        }
-    };
-    let has = |sub: bool| layout.speakers.iter().any(|s| s.role.is_sub() == sub);
-    let mains =
-        if has(false) { "Every main speaker is pinned or disabled." } else { "There is no main speaker in the plan." };
-    let subs = if has(true) { "Every subwoofer is pinned or disabled." } else { "There is no subwoofer in the plan." };
-    let seat = if layout.seat_pinned { "The seat is pinned." } else { "There is no speaker in the plan." };
-    let panels = if !layout.objects.iter().any(|o| o.kind.is_wall_panel()) {
-        "There is no acoustic panel in the plan."
-    } else if !layout.objects.iter().any(movable_panel) {
-        "Every acoustic panel is pinned or disabled."
+/// What Auto-place searches: the seat, the speakers and (with a main speaker playing) the acoustic
+/// panels, those that are not pinned or disabled.
+pub(super) const AUTO_PLACE_ALL: OptimizeWhat = OptimizeWhat { seat: true, mains: true, subs: true };
+
+/// What Auto-place says when everything is pinned or disabled.
+pub(super) const NOTHING_TO_PLACE: &str =
+    "Everything is pinned or disabled. Turn off Pin in place in Properties for what Auto-place may move.";
+
+/// Why Auto-place has nothing to move; empty if it has.
+pub(super) fn auto_place_why(layout: &Layout) -> &'static str {
+    if anything_to_place(layout, AUTO_PLACE_ALL, true) {
+        ""
+    } else if layout.speakers.is_empty() {
+        "There is no speaker in the plan."
+    } else if layout.objects.iter().any(|o| o.kind.is_wall_panel() && !o.pinned && !o.disabled) {
+        "Everything else is pinned or disabled, and placing panels needs a main speaker that is not disabled."
     } else {
-        "Placing panels needs a main speaker that is not disabled."
-    };
-    [
-        unless(OptimizeWhat { mains: true, ..none }, false, mains),
-        unless(OptimizeWhat { subs: true, ..none }, false, subs),
-        unless(OptimizeWhat { seat: true, ..none }, false, seat),
-        unless(none, true, panels),
-    ]
+        NOTHING_TO_PLACE
+    }
 }
 
 pub(super) fn format_constraints_summary(layout: &Layout) -> String {

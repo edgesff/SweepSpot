@@ -3,6 +3,7 @@
 //! and Auto-place on background threads without blocking the UI, animates standing waves and
 //! placement transitions, manages undo/redo, and persists `planner.json`.
 
+mod auto_rules;
 mod bass_panel;
 mod bay;
 mod ceiling;
@@ -84,7 +85,6 @@ use selection::{build_selected_cards, item_map_after_speaker_switch, SelectionSt
 use setup::*;
 use shape::*;
 use shape_ext::*;
-use storage::AutoPlaceChoice;
 use workers::*;
 
 use crate::{
@@ -100,10 +100,10 @@ use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedString, Timer, 
 use sph_core::acoustics::{self, Acoustics, SimOptions, Surface, BAND_LABELS, NB};
 use sph_core::channels::Role;
 use sph_core::planner::{
-    analyze, analyze_drag, analyze_ready, anything_to_place, auto_place, chosen_blocked_by_objects, heatmap,
-    movable_panel, panel_off_the_wall, prepare_analyze, Analysis, Anchor, Boundary, Heatmap, Layout, LayoutPreset,
-    Liveliness, MapKind, MapMask, ObjectKind, OptimizeWhat, Placement, PlannedSpeaker, RoomObject, SeatStyle, TipKind,
-    Wall, SEAT_PITCH_M, TOE_MAX_DEG, TOE_MIN_DEG,
+    analyze, analyze_drag, analyze_ready, anything_to_place, auto_place_keeping, blocked_by_objects, heatmap,
+    panel_off_the_wall, prepare_analyze, spacing, Analysis, Anchor, Boundary, Heatmap, KeepDistances, Layout,
+    LayoutPreset, Liveliness, MapKind, MapMask, ObjectKind, OptimizeWhat, Placement, PlannedSpeaker, RoomObject,
+    SeatStyle, SpacingFound, SpacingRules, TipKind, Wall, SEAT_PITCH_M, TOE_MAX_DEG, TOE_MIN_DEG,
 };
 use sph_core::room::{
     ray_hit_walls_2d, Bay, Ceiling, CutoutCorner, Footprint, Point3, RoomDims, SlopeWall, WallNotch, WallSegment,
@@ -442,6 +442,8 @@ pub(super) struct Controller {
     pub(super) show_intro: bool,
     /// The bay last taken away (saved), which turning the bay on brings back.
     pub(super) last_bay: Option<Bay>,
+    /// The settings of Auto-place.
+    pub(super) auto_rules: SpacingRules,
     /// Last bay removed per wall, so toggling a wall's bay back on restores its settings.
     pub(super) last_bays: [Option<Bay>; 4],
     /// Currently selected wall in the U-shape / multi-notch inspector.
@@ -498,8 +500,6 @@ pub(super) struct Controller {
     pub(super) ac_cancel: Arc<AtomicBool>,
     pub(super) ac_pending: Option<Layout>,
 
-    /// What Auto-place moves.
-    pub(super) auto_place: storage::AutoPlaceChoice,
     // Auto-place background worker coordination.
     pub(super) optimizing: bool,
     pub(super) opt_gen: u64,
@@ -547,7 +547,7 @@ impl Controller {
             show_intro: self.show_intro,
             map_modes_version: 1,
             last_bay: self.last_bay,
-            auto_place: self.auto_place,
+            auto_rules: self.auto_rules,
         }
     }
 

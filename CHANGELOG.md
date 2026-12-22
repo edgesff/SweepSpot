@@ -4,6 +4,20 @@ All notable changes to this project are documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **Auto-place keeps the room usable**: it now looks for the best sound among layouts you could live with. The speakers stand as wide apart as the room allows, clear of the side walls, in the front third of the room and in the middle, and the seat is about as far from them as they are from each other. The seat is on the sofa or clear of it, not against a wall, and there is a way to walk to it from the door. It faces the wall the speakers stand at (or the corner you chose under Aim at), wherever the chair was. Before, it could bring the speakers within a few feet of each other or turn the room to a corner. The button beside Auto-place opens its settings, where each of these numbers can be changed. A usable layout is taken even if it scores less.
+- **Auto-place finds the panel spots first**: it looks for the best spots for all the acoustic panels together, then moves the panels there. A panel that is already on one of those spots stays, and the others go a short way.
+- **Pin what Auto-place must leave**: the Speakers, Sub, Seat and Treatment switches are gone. Auto-place moves the seat, speakers, subwoofers and acoustic panels that are not pinned (Pin in place in Properties). When everything is pinned or disabled, the button is greyed out and says so.
+
+### Fixed
+
+- **Auto-place keeps locked distances**: a Left–Right or Head–Speakers distance locked in Properties now stays as it is when Auto-place runs; with both locked, the listening triangle keeps its size and only moves. Before, Auto-place ignored the locks and could shrink the triangle to a few feet across.
+- **Edits while things glide to their place**: an edit made while Auto-place's result is still moving into place now works on where things are going. Before, it could leave them halfway.
+- **One Tab press per field**: Tab in the room size and Props fields goes straight to the next one. Before, many fields took two presses.
+
 ## [0.3.1] - 2026-12-21
 
 ### Added

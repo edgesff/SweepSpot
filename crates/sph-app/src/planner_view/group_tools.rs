@@ -323,7 +323,7 @@ pub(super) fn item_place(layout: &Layout, idx: usize) -> Option<(f64, f64)> {
 }
 
 /// Whether item `idx` of `layout` is a pinned seat, speaker or acoustic panel.
-fn is_pinned(layout: &Layout, idx: usize) -> bool {
+pub(super) fn is_pinned(layout: &Layout, idx: usize) -> bool {
     if idx == 0 {
         return layout.seat_pinned;
     }
@@ -334,8 +334,8 @@ fn is_pinned(layout: &Layout, idx: usize) -> bool {
 }
 
 /// Whether item `idx`, one of the items `items` of `layout`, stays where it is when they move
-/// together: a pinned seat or speaker moves only when it is itself the dragged item `dragged`,
-/// or the only item.
+/// together: a pinned seat, speaker or acoustic panel moves only when it is itself the dragged
+/// item `dragged`, or the only item.
 pub(super) fn stays_pinned(layout: &Layout, items: &[usize], dragged: Option<usize>, idx: usize) -> bool {
     items.len() > 1 && dragged != Some(idx) && is_pinned(layout, idx)
 }
@@ -442,8 +442,8 @@ pub(super) fn move_selection(
 /// their own rules, as when they move alone, and the seat goes first because those rules depend
 /// on where it is. A follower with a locked axis stays on it (the UI constrains the dragged item
 /// `dragged` on its locked axis via `CanvasState.apply-drag-constraints`, while Rust applies
-/// `axis_locks` only to the other selected items), and a pinned seat or speaker that is not the
-/// dragged item stays where it is ([`stays_pinned`]). With Mirror L/R (`mirror`) a speaker whose
+/// `axis_locks` only to the other selected items), and a pinned seat, speaker or acoustic
+/// panel that is not the dragged item stays where it is ([`stays_pinned`]). With Mirror L/R (`mirror`) a speaker whose
 /// partner is selected too moves
 /// by the offset like its partner and is not mirrored again; one whose partner is not selected
 /// takes it along mirrored, as when it moves alone. With no dragged item, an item that has no

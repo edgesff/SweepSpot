@@ -30,7 +30,7 @@ fn wall_marks(lay: &Layout) -> Vec<(WallMark, sph_core::planner::Reflection)> {
         // The wall markers come first, one for each reflection.
         let marker = markers[i].clone();
         assert!(marker.kind == 0 || marker.kind == 4, "{}", marker.label);
-        if let MarkerAction::TogglePanel { wall, coord, panel, through, x, y, z } = actions[i] {
+        if let MarkerAction::TogglePanel { wall, coord, panel, through, x, y, z, .. } = actions[i] {
             let legs = [legs[2 * i].clone(), legs[2 * i + 1].clone()];
             out.push((WallMark { marker, legs, wall, coord, panel, through, x, y, z }, *r));
         }
@@ -464,4 +464,19 @@ fn a_ceiling_marker_under_a_panel_that_absorbs_little_is_untreated_and_a_click_r
     assert_eq!((weak.x, weak.y, weak.z, weak.panel), (r.x, r.y, r.z, Some(0)));
     assert_eq!(item_ops::toggle_ceiling_panel_in_controller(&mut c, &weak), "Removed 10 cm ceiling panel.");
     assert_eq!(c.layout, bare);
+}
+
+#[test]
+fn a_marker_is_found_again_by_its_speaker_and_surface() {
+    let mut lay = Layout::preset(RoomDims::new(4.0, 6.0, 2.6), LayoutPreset::Stereo);
+    let marks = |lay: &Layout| build_guides_and_markers(lay, &analyze(lay), None, true, None).2;
+    let before = marks(&lay);
+    lay.seat.y += 0.4;
+    let after = marks(&lay);
+    let clickable = |m: &&MarkerAction| !matches!(m, MarkerAction::None | MarkerAction::MoveItem { .. });
+    assert!(before.iter().filter(clickable).count() >= 4);
+    for (i, was) in before.iter().enumerate().filter(|(_, m)| clickable(m)) {
+        let same: Vec<usize> = (0..after.len()).filter(|&k| after[k].is_same_as(was)).collect();
+        assert_eq!(same, [i]);
+    }
 }

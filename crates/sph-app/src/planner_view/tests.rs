@@ -522,7 +522,7 @@ fn saved_planner_json_round_trip() {
         show_intro: false,
         map_modes_version: 1,
         last_bay: None,
-        auto_place: AutoPlaceChoice::default(),
+        auto_rules: SpacingRules::default(),
     };
     let json = serde_json::to_string_pretty(&orig).unwrap();
     let back: SavedPlanner = serde_json::from_str(&json).unwrap();
@@ -713,7 +713,7 @@ fn atomic_save_to_disk_round_trip() {
         show_intro: false,
         map_modes_version: 1,
         last_bay: None,
-        auto_place: AutoPlaceChoice::default(),
+        auto_rules: SpacingRules::default(),
     };
     orig.save_to(&path).unwrap();
     let raw = std::fs::read_to_string(&path).unwrap();
@@ -1077,6 +1077,7 @@ fn test_controller(layout: Layout) -> Controller {
         show_end_reflections: true,
         show_intro: false,
         last_bay: None,
+        auto_rules: SpacingRules::default(),
         last_bays: [None; 4],
         active_notch_wall: SlopeWall::Back,
         active_bay_wall: SlopeWall::Back,
@@ -1114,7 +1115,6 @@ fn test_controller(layout: Layout) -> Controller {
         ac_running: false,
         ac_cancel: Arc::new(AtomicBool::new(false)),
         ac_pending: None,
-        auto_place: Default::default(),
         optimizing: false,
         opt_gen: 0,
         opt_cancel: Arc::new(AtomicBool::new(false)),
@@ -1326,4 +1326,21 @@ fn bed_rotation_cycles_4_way_facing_door_height_and_double_click_toggles_work() 
     assert!(super::selection_actions::apply_sill_for_item(&mut ctrl, tv_i, "80cm"));
     let (z0, z1) = ctrl.layout.objects[5].tv_z(ctrl.layout.room);
     assert!((z0 - 0.80).abs() < 1e-9 && (z1 - 1.65).abs() < 1e-9);
+}
+
+#[test]
+fn the_settings_of_auto_place_are_saved_only_when_changed() {
+    let usual = SavedPlanner::default();
+    let text = serde_json::to_string(&usual).unwrap();
+    assert!(!text.contains("auto_rules"), "{text}");
+    let mut c = test_controller(sample_layout());
+    c.auto_rules.fill = 1.0;
+    let text = serde_json::to_string(&c.saved_state()).unwrap();
+    let mut back: SavedPlanner = serde_json::from_str(&text).unwrap();
+    back.sanitize();
+    assert_eq!(back.auto_rules, c.auto_rules);
+    // A file with only one of them has the usual ones for the rest.
+    let mut back: SavedPlanner = serde_json::from_str(r#"{"auto_rules": {"side_share": 0.3, "fill": 7}}"#).unwrap();
+    back.sanitize();
+    assert_eq!(back.auto_rules, SpacingRules { side_share: 0.3, ..SpacingRules::default() });
 }

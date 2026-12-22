@@ -18,6 +18,7 @@ fn connect_canvas_drag_callbacks(p: &Planner<'_>, ctrl: &Rc<RefCell<Controller>>
         let weak = Rc::downgrade(ctrl);
         p.on_item_pressed(move |index| {
             let Some(ctrl) = weak.upgrade() else { return };
+            finish_move(&ctrl);
             let (ui, patch, need_heatmap) = {
                 let mut c = ctrl.borrow_mut();
                 if index < 0 || index as usize >= item_count(&c.layout) {
@@ -208,10 +209,19 @@ fn connect_canvas_edit_callbacks(p: &Planner<'_>, ctrl: &Rc<RefCell<Controller>>
         let weak = Rc::downgrade(ctrl);
         p.on_marker_clicked(move |index| {
             let Some(ctrl) = weak.upgrade() else { return };
+            let clicked: Option<usize> = index.try_into().ok();
+            let mut action = clicked.and_then(|i| ctrl.borrow().marker_actions.get(i).copied());
+            let on_reflection =
+                matches!(action, Some(MarkerAction::TogglePanel { .. } | MarkerAction::ToggleCeilingPanel(_)));
+            if on_reflection && ctrl.borrow().move_anim.is_some() {
+                // Where the reflection is at the end of the move that is still shown, if it is there.
+                finish_move(&ctrl);
+                action =
+                    action.and_then(|was| ctrl.borrow().marker_actions.iter().find(|m| m.is_same_as(&was)).copied());
+            }
             let (ui, opt_patch, target) = {
                 let mut c = ctrl.borrow_mut();
-                let action = index.try_into().ok().and_then(|i: usize| c.marker_actions.get(i).copied());
-                if let Some(MarkerAction::TogglePanel { wall, coord, panel, through, x, y, z }) = action {
+                if let Some(MarkerAction::TogglePanel { wall, coord, panel, through, x, y, z, .. }) = action {
                     // While the room's modes are being solved, the markers belong to an earlier room.
                     if c.modes_pending {
                         return;
@@ -231,6 +241,8 @@ fn connect_canvas_edit_callbacks(p: &Planner<'_>, ctrl: &Rc<RefCell<Controller>>
                 let Some(MarkerAction::MoveItem { item_idx, x, y }) = action else { return };
                 let opt_stopped = c.cancel_optimize();
                 c.banner_tip = None;
+                // From where a move still shown is going (the new move starts there).
+                c.stop_move_animation();
                 let mut target = c.layout.clone();
                 apply_item_move_with_locks(&mut target, item_idx, x, y, c.mirror_lock, c.distance_locks());
                 let mut patch = UiPatch::empty();

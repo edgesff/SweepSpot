@@ -178,6 +178,7 @@ fn connect_selection_and_preset_callbacks(p: &Planner<'_>, ctrl: &Rc<RefCell<Con
                 return;
             };
             let Some(ctrl) = weak.upgrade() else { return };
+            finish_move(&ctrl);
             let (ui, patch) = {
                 let mut c = ctrl.borrow_mut();
                 // Only the speakers change; the layout already in use changes nothing.
@@ -287,6 +288,7 @@ fn connect_io_and_arrange_callbacks(p: &Planner<'_>, ctrl: &Rc<RefCell<Controlle
         p.on_bass_shelf_changed(move |shelf_db| {
             let shelf = shelf_db.clamp(0, 10);
             let Some(ctrl) = weak.upgrade() else { return };
+            finish_move(&ctrl);
             let (ui, patch, need_hm) = {
                 let mut c = ctrl.borrow_mut();
                 if (c.layout.bass_shelf_db - shelf as f64).abs() < 1e-6 {
@@ -420,6 +422,8 @@ fn connect_io_and_arrange_callbacks(p: &Planner<'_>, ctrl: &Rc<RefCell<Controlle
                 let mut c = ctrl.borrow_mut();
                 let opt_stopped = c.cancel_optimize();
                 c.banner_tip = None;
+                // From where a move still shown is going (the new move starts there).
+                c.stop_move_animation();
                 let target = c.layout.arrange(anchor);
                 let mut patch = UiPatch::empty();
                 if opt_stopped {

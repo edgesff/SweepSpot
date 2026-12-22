@@ -68,7 +68,7 @@ Checksums, earlier versions, and release notes are on the [Releases page](https:
 - **Live placement score** with its parts: bass smoothness, stereo image, wall and floor bounce.
 - **Bass at your seat** with the room's resonances, how long each rings, and first-reflection points.
 - **Room acoustics in 3D**: rays traced past your bed, desk, sofa and rugs give reverberation time per octave, C50/C80 and the strongest reflections.
-- **Auto-place** searches for a better layout and animates everything there. Choose what it moves: speakers, sub, seat and acoustic panels. Undo/redo; the plan saves itself.
+- **Auto-place** searches for a better layout, acoustic panels included, and animates everything there. Pinned items stay put. Undo/redo; the plan saves itself.
 
 ### Measure and compare
 
@@ -96,8 +96,8 @@ Checksums, earlier versions, and release notes are on the [Releases page](https:
 - The seat always **faces the speakers**: put them in front of it, level with it or behind it
   and it turns to the middle of the pair (speakers toe in to the seat). **Aim at** a wall to
   set them up along it, or at a **corner** to set them up across it at 45°, one near each wall,
-  with the seat on the corner's diagonal. Maps, mirroring and Auto-place follow the way the
-  layout faces.
+  with the seat on the corner's diagonal. Maps and mirroring follow the way the layout faces;
+  Auto-place faces the wall or corner that the speakers are set up at.
 - A live **heatmap** of the floor: where you would sit best, where the selected speaker sounds
   best (its partner follows, mirrored), or the **standing waves** at any bass frequency,
   animated.
@@ -118,8 +118,10 @@ Checksums, earlier versions, and release notes are on the [Releases page](https:
   the floor, a side wall), shadows when furniture stands between a speaker and your ears, and
   what a rug, sofa or panels would change. A **Clarity** map shows how clear (C50) the sound
   would be wherever you sat, furniture shadows included.
-- **Auto-place** searches for better places for what you choose (speakers, sub, seat, acoustic
-  panels) and animates everything there; undo/redo; the plan is saved automatically.
+- **Auto-place** searches for better places for the seat, speakers and acoustic panels that are
+  not pinned and animates everything there. It keeps the room usable (the speakers wide apart
+  at the front, a place to sit, a way from the door), by settings you can change; undo/redo;
+  the plan is saved automatically.
 
 **Measurement**
 - Log-sweep measurement of every selected speaker in **one run** (synchronized swept sine),

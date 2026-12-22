@@ -213,6 +213,8 @@ export component StepHeader inherits HorizontalLayout {
 
 // Compact solid primary action button (replaces ad-hoc inline primary pills).
 export component PrimaryButton inherits Rectangle {
+    forward-focus: fs;
+
     in property <string> text;
     in property <string> tip;
     in property <bool> enabled: true;

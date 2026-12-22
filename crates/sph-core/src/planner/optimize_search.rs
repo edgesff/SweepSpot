@@ -9,14 +9,42 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// and turned back; one aimed into a corner keeps its seat on the corner's diagonal. Returns
 /// the best layout found (the input if nothing is better), or `None` if cancelled.
 pub fn optimize(layout: &Layout, what: OptimizeWhat, cancel: &AtomicBool) -> Option<Layout> {
+    optimize_keeping(layout, what, KeepDistances::default(), cancel)
+}
+
+/// [`optimize`] keeping the distances in `keep` as they are in `layout`: the listening triangle
+/// keeps its size and moves as a whole.
+pub fn optimize_keeping(
+    layout: &Layout,
+    what: OptimizeWhat,
+    keep: KeepDistances,
+    cancel: &AtomicBool,
+) -> Option<Layout> {
+    optimize_ruled(layout, layout, what, keep, None, cancel)
+}
+
+/// [`optimize_keeping`] that only takes layouts that keep to `rules`; `layout` as it is if there is
+/// none. The distances to keep are those of `measured`, the layout before it was turned.
+pub(super) fn optimize_ruled(
+    layout: &Layout,
+    measured: &Layout,
+    what: OptimizeWhat,
+    keep: KeepDistances,
+    rules: Option<SpacingRules>,
+    cancel: &AtomicBool,
+) -> Option<Layout> {
+    let kept = KeptLengths::of(measured, keep, rules);
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
     // Pinned things stay put: drop whatever has nothing left to move.
     let groups = classify_speakers(layout);
+    // A lock with no Left and Right to keep it by holds the seat and the main speakers.
+    let frozen = KeptLengths::freezes(layout, keep);
     let what = OptimizeWhat {
-        seat: what.seat && !layout.seat_pinned,
+        seat: what.seat && !layout.seat_pinned && !frozen,
         mains: what.mains
+            && !frozen
             && (groups.front_lr.is_some() || !groups.other_pairs.is_empty() || !groups.solo_mains.is_empty()),
         subs: what.subs && !groups.subs.is_empty(),
     };
@@ -39,35 +67,46 @@ pub fn optimize(layout: &Layout, what: OptimizeWhat, cancel: &AtomicBool) -> Opt
                 sp.pos = fit_cabinet_oriented(room, l.seat, init_frame, sp);
             }
         }
+        // Fitting moves each speaker on its own: bring back the locked lengths.
+        if !KeptTriangle::new(&l, kept, &classify_speakers(&l), what).apply(&mut l, what) {
+            l = layout.clone();
+        }
         fitted = l;
         &fitted
     } else {
         layout
     };
     match Frame::of(layout.mirror_axis()) {
-        Some(Frame::Front) => optimize_front(layout, what, cancel),
+        Some(Frame::Front) => optimize_front(layout, what, kept, cancel),
         Some(frame) => {
             let canon = frame.layout_to(layout);
-            let out = optimize_front(&canon, what, cancel)?;
+            let out = optimize_front(&canon, what, kept, cancel)?;
             Some(frame.layout_from(&out, layout))
         }
-        None => optimize_diagonal(layout, what, cancel),
+        None => optimize_diagonal(layout, what, kept, cancel),
     }
 }
 
 /// [`optimize`] for a layout aimed into a corner. The seat slides along the mirror axis (the
 /// corner's diagonal), the Left/Right pair stays mirrored about it with its distance and spacing
 /// searched, a centre speaker sits between them; subwoofers are searched as usual afterwards.
-pub(super) fn optimize_diagonal(layout: &Layout, what: OptimizeWhat, cancel: &AtomicBool) -> Option<Layout> {
+pub(super) fn optimize_diagonal(
+    layout: &Layout,
+    what: OptimizeWhat,
+    kept: KeptLengths,
+    cancel: &AtomicBool,
+) -> Option<Layout> {
     let room = safe_room(layout.room);
     let grid = BassGrid::for_limits(layout.rating_limits);
     let kernel = RoomKernel::for_layout(room, layout, &grid);
     let groups = classify_speakers(layout);
+    let kept = KeptTriangle::new(layout, kept, &groups, what);
     let a = layout.mirror_axis();
     let lv = left_of(a);
     let o = layout.seat;
     // A layout with something movable standing on a bed or desk loses to any valid candidate.
-    let base_score = if movable_clear_of_objects(layout, room, what) {
+    // Nor does one whose subwoofer stands in the way from a door.
+    let base_score = if kept.start_counts(layout, room, what) && kept.clear_of_subs(layout) {
         eval_overall_with_kernel(layout, &kernel, &grid)
     } else {
         f64::NEG_INFINITY
@@ -107,7 +146,7 @@ pub(super) fn optimize_diagonal(layout: &Layout, what: OptimizeWhat, cancel: &At
                     }
                 }
             }
-            candidate_valid(&cand, room, what).then_some(cand)
+            (kept.apply(&mut cand, what) && kept.allows(&cand, room, what)).then_some(cand)
         };
 
         let fwd = ray_to_wall(room, o, a).1;
@@ -129,7 +168,7 @@ pub(super) fn optimize_diagonal(layout: &Layout, what: OptimizeWhat, cancel: &At
         std::thread::scope(|scope| {
             for (ti, slot) in found.iter_mut().enumerate() {
                 let ts_part = &ts[(ti * chunk).min(ts.len())..((ti + 1) * chunk).min(ts.len())];
-                let (ms, build, kernel, grid) = (&ms, &build, &kernel, &grid);
+                let (ms, build, kernel, grid, kept) = (&ms, &build, &kernel, &grid, &kept);
                 scope.spawn(move || {
                     crate::threads::lower_current_thread_priority();
                     for &t in ts_part {
@@ -141,6 +180,7 @@ pub(super) fn optimize_diagonal(layout: &Layout, what: OptimizeWhat, cancel: &At
                             if lr.is_some() {
                                 let h60 = (m - t) * tan30;
                                 hs.extend([0.7, 0.85, 1.0, 1.15].map(|k| h60 * k));
+                                hs.extend(kept.limits().iter().flat_map(|l| l.halves_at(m - t)));
                             }
                             for &h in &hs {
                                 if let Some(cand) = build(t, m, h) {
@@ -208,7 +248,7 @@ pub(super) fn optimize_diagonal(layout: &Layout, what: OptimizeWhat, cancel: &At
         (layout.auto_align_subs || layout.auto_crossover) && best.speakers.iter().any(PlannedSpeaker::is_active_sub);
     if what.subs && best.speakers.iter().any(PlannedSpeaker::is_active_sub) {
         let subs_only = OptimizeWhat { seat: false, mains: false, subs: true };
-        let out = optimize_front(&best, subs_only, cancel)?;
+        let out = optimize_front(&best, subs_only, kept.for_subs(), cancel)?;
         let eval_final = |l: &Layout| {
             if use_full_stage2 {
                 eval_overall_with_kernel_full(l, &kernel, &grid)
@@ -216,7 +256,9 @@ pub(super) fn optimize_diagonal(layout: &Layout, what: OptimizeWhat, cancel: &At
                 eval_overall_with_kernel(l, &kernel, &grid)
             }
         };
-        let cur_sc = if movable_clear_of_objects(&best, room, what) { eval_final(&best) } else { f64::NEG_INFINITY };
+        // A subwoofer on furniture or in the way from a door leaves it even if that costs points.
+        let stays = movable_clear_of_objects(&best, room, what) && kept.clear_of_subs(&best);
+        let cur_sc = if stays { eval_final(&best) } else { f64::NEG_INFINITY };
         let sc = eval_final(&out);
         if sc > cur_sc + 1e-9 {
             best = out;
@@ -224,7 +266,7 @@ pub(super) fn optimize_diagonal(layout: &Layout, what: OptimizeWhat, cancel: &At
         }
     }
 
-    let orig_score = if use_full_stage2 && movable_clear_of_objects(layout, room, what) {
+    let orig_score = if use_full_stage2 && base_score > f64::NEG_INFINITY {
         eval_overall_with_kernel_full(layout, &kernel, &grid)
     } else {
         base_score
@@ -237,7 +279,13 @@ pub(super) fn optimize_diagonal(layout: &Layout, what: OptimizeWhat, cancel: &At
     Some(if final_score > orig_score + 1e-9 { best } else { layout.clone() })
 }
 
-fn front_seat_grid(layout: &Layout, room: RoomDims, what: OptimizeWhat, lock_seat_x: bool) -> Vec<(f64, f64)> {
+fn front_seat_grid(
+    layout: &Layout,
+    room: RoomDims,
+    what: OptimizeWhat,
+    lock_seat_x: bool,
+    kept: &KeptTriangle,
+) -> Vec<(f64, f64)> {
     let mut seat_xs = Vec::new();
     if what.seat {
         if lock_seat_x {
@@ -252,6 +300,12 @@ fn front_seat_grid(layout: &Layout, room: RoomDims, what: OptimizeWhat, lock_sea
         }
     } else {
         seat_xs.push(layout.seat.x);
+    }
+    let usable = kept.limits().and_then(|l| l.usable.as_ref());
+    if let Some(usable) = usable.filter(|_| what.seat && !lock_seat_x) {
+        for x in usable.middles(room, &seat_xs) {
+            push_unique(&mut seat_xs, x, 0.3, room.width - 0.3, 1e-3);
+        }
     }
 
     let mut seat_ys = Vec::new();
@@ -272,6 +326,14 @@ fn front_seat_grid(layout: &Layout, room: RoomDims, what: OptimizeWhat, lock_sea
         push_unique(&mut seat_ys, layout.seat.y, min_sy, max_sy, 0.03);
         push_unique(&mut seat_ys, room.length * 0.62, min_sy, max_sy, 0.03);
         push_unique(&mut seat_ys, room.length * 0.38, min_sy, max_sy, 0.03);
+        // Where the rules have the seat, for speakers that stay as far apart as they are.
+        if let Some(limits) = kept.limits().filter(|l| !l.apart) {
+            let (l, r) = (layout.speakers[limits.lr.0].pos, layout.speakers[limits.lr.1].pos);
+            let tol = if limits.one_ratio() { 1e-6 } else { 0.03 };
+            for depth in limits.depths(0.5 * limits.start.apart) {
+                push_unique(&mut seat_ys, 0.5 * (l.y + r.y) + depth, min_sy, max_sy, tol);
+            }
+        }
         let n_steps = if what.mains { 10 } else { 20 };
         for k in 0..=n_steps {
             let y = min_sy + (max_sy - min_sy) * (k as f64 / n_steps as f64);
@@ -291,6 +353,7 @@ fn sweep_front_seat_chunk(
     what: OptimizeWhat,
     groups: &SpeakerGroups,
     seat_chunk: &[(f64, f64)],
+    kept: &KeptTriangle,
     kernel: &RoomKernel,
     grid: &BassGrid,
     cancel: &AtomicBool,
@@ -314,6 +377,26 @@ fn sweep_front_seat_chunk(
                 push_unique(&mut pys, p, 0.12, max_py, 0.04);
             }
             push_unique(&mut pys, layout.speakers[li].pos.y, 0.12, max_py, 0.04);
+            if let Some(usable) = kept.limits().and_then(|l| l.usable.as_ref()) {
+                for row in usable.rows(room, sx, sy) {
+                    push_unique(&mut pys, row, 0.12, max_py, 0.08);
+                }
+            }
+            // The widest spacings the rules allow with the seat here, and how far ahead they go.
+            let wide = |py: f64| {
+                let mut probe = layout.clone();
+                (probe.seat.x, probe.seat.y) = (sx, sy);
+                set_pair(&mut probe, li, ri, 0.30, py);
+                kept.limits().map_or(Vec::new(), |l| l.halves(&probe, room))
+            };
+            if let Some(limits) = kept.limits() {
+                let tol = if limits.one_ratio() { 1e-6 } else { 0.04 };
+                for half in pys.get(pys.len() / 2).map_or(Vec::new(), |&py| wide(py)) {
+                    for depth in limits.depths(half) {
+                        push_unique(&mut pys, sy - depth, 0.12, max_py, tol);
+                    }
+                }
+            }
 
             let max_hd = (sx - 0.12).min(room.width - 0.12 - sx);
             if max_hd < 0.30 {
@@ -326,6 +409,9 @@ fn sweep_front_seat_chunk(
                 }
                 let mut hds = Vec::new();
                 let hd60 = (sy - py) * 30.0_f64.to_radians().tan();
+                for half in wide(py) {
+                    push_unique(&mut hds, half, 0.30, max_hd, 0.01);
+                }
                 push_unique(&mut hds, hd60, 0.30, max_hd, 0.03);
                 for k in 0..7 {
                     let hd = 0.30 + (max_hd - 0.30) * (k as f64 / 6.0);
@@ -342,7 +428,7 @@ fn sweep_front_seat_chunk(
                             cand.speakers[ci].pos.y = py.min(sy - 0.55).max(0.12);
                         }
                     }
-                    if !candidate_valid(&cand, room, what) {
+                    if !kept.apply(&mut cand, what) || !kept.allows(&cand, room, what) {
                         continue;
                     }
                     let sc = eval_overall_with_kernel(&cand, kernel, grid);
@@ -361,7 +447,7 @@ fn sweep_front_seat_chunk(
             let mut cand = layout.clone();
             cand.seat.x = sx;
             cand.seat.y = sy;
-            if candidate_valid(&cand, room, what) {
+            if kept.apply(&mut cand, what) && kept.allows(&cand, room, what) {
                 let sc = eval_overall_with_kernel(&cand, kernel, grid);
                 if best_all.as_ref().is_none_or(|(b, _)| sc > *b) {
                     best_all = Some((sc, cand));
@@ -410,6 +496,7 @@ fn sweep_subs_for_seed(
     subs: &[usize],
     spots: &[(f64, f64)],
     use_sub_align: bool,
+    kept: &KeptTriangle,
     kernel: &RoomKernel,
     grid: &BassGrid,
     cancel: &AtomicBool,
@@ -423,7 +510,9 @@ fn sweep_subs_for_seed(
         }
     };
     let mut cur = seed_lay.clone();
-    let mut cur_sc = if use_sub_align && movable_clear_of_objects(&cur, room, what) { eval_sub(&cur) } else { seed_sc };
+    let start_sc = if use_sub_align && movable_clear_of_objects(&cur, room, what) { eval_sub(&cur) } else { seed_sc };
+    // A subwoofer in the way from a door goes elsewhere, if there is a place for it.
+    let mut cur_sc = if kept.clear_of_subs(&cur) { start_sc } else { f64::NEG_INFINITY };
 
     if subs.len() == 2 {
         let (s0, s1) = (subs[0], subs[1]);
@@ -438,7 +527,7 @@ fn sweep_subs_for_seed(
                 cand.speakers[s0].pos.y = y;
                 cand.speakers[s1].pos.x = x1;
                 cand.speakers[s1].pos.y = y1;
-                if candidate_valid(&cand, room, what) {
+                if kept.allows_subs(&cand, room, what) {
                     let sc = eval_sub(&cand);
                     if sc > cur_sc + 1e-9 {
                         cur_sc = sc;
@@ -462,7 +551,7 @@ fn sweep_subs_for_seed(
                 let mut cand = cur.clone();
                 cand.speakers[si].pos.x = x;
                 cand.speakers[si].pos.y = y;
-                if candidate_valid(&cand, room, what) {
+                if kept.allows_subs(&cand, room, what) {
                     let sc = eval_sub(&cand);
                     if sc > best_sub_sc + 1e-9 {
                         best_sub_sc = sc;
@@ -480,12 +569,17 @@ fn sweep_subs_for_seed(
             break;
         }
     }
-    Some((cur_sc, cur))
+    Some((if cur_sc > f64::NEG_INFINITY { cur_sc } else { start_sc }, cur))
 }
 
 /// [`optimize`] for a layout facing the front wall: mirror pairs stay symmetric about the
 /// seat's x.
-pub(super) fn optimize_front(layout: &Layout, what: OptimizeWhat, cancel: &AtomicBool) -> Option<Layout> {
+pub(super) fn optimize_front(
+    layout: &Layout,
+    what: OptimizeWhat,
+    kept: KeptLengths,
+    cancel: &AtomicBool,
+) -> Option<Layout> {
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
@@ -497,8 +591,10 @@ pub(super) fn optimize_front(layout: &Layout, what: OptimizeWhat, cancel: &Atomi
     let grid = BassGrid::for_limits(layout.rating_limits);
     let kernel = RoomKernel::for_layout(room, layout, &grid);
     let groups = classify_speakers(layout);
+    let kept = KeptTriangle::new(layout, kept, &groups, what);
 
-    let base_score = if movable_clear_of_objects(layout, room, what) {
+    // Nor does one whose subwoofer stands in the way from a door.
+    let base_score = if kept.start_counts(layout, room, what) && kept.clear_of_subs(layout) {
         eval_overall_with_kernel(layout, &kernel, &grid)
     } else {
         f64::NEG_INFINITY
@@ -510,14 +606,14 @@ pub(super) fn optimize_front(layout: &Layout, what: OptimizeWhat, cancel: &Atomi
         });
     let lock_seat_x =
         room.is_rectangular() && mains_centered && (layout.seat.x - room.width * 0.5).abs() <= 0.05 && !seat_blocked;
-    let seat_grid = front_seat_grid(layout, room, what, lock_seat_x);
+    let seat_grid = front_seat_grid(layout, room, what, lock_seat_x, &kept);
 
     let mut seeds: Vec<(f64, Layout)> = vec![(base_score, layout.clone())];
     if what.seat || what.mains {
         let n_threads = crate::threads::sim_worker_count(seat_grid.len());
         let chunk = seat_grid.len().div_ceil(n_threads);
         let mut thread_results: Vec<Vec<(f64, Layout)>> = vec![Vec::new(); n_threads];
-        let (kernel_ref, grid_ref, groups_ref, seat_grid_ref) = (&kernel, &grid, &groups, &seat_grid);
+        let (kernel_ref, grid_ref, groups_ref, seat_grid_ref, kept_ref) = (&kernel, &grid, &groups, &seat_grid, &kept);
 
         std::thread::scope(|scope| {
             for (ti, out_vec) in thread_results.iter_mut().enumerate() {
@@ -533,6 +629,7 @@ pub(super) fn optimize_front(layout: &Layout, what: OptimizeWhat, cancel: &Atomi
                         what,
                         groups_ref,
                         &seat_grid_ref[start..end],
+                        kept_ref,
                         kernel_ref,
                         grid_ref,
                         cancel,
@@ -548,12 +645,19 @@ pub(super) fn optimize_front(layout: &Layout, what: OptimizeWhat, cancel: &Atomi
         }
     }
 
+    // A layout that breaks the rules for how far apart things stand is nowhere to start from: the
+    // steps that move only a subwoofer or a centre speaker would keep it as it is.
+    let ruled = |l: &Layout| kept.limits().is_none_or(|limits| limits.allow(l, room));
+    seeds.retain(|(_, l)| ruled(l));
+    if seeds.is_empty() {
+        return Some(layout.clone());
+    }
     let mut top_seeds = select_diverse_seeds(seeds, groups.front_lr, (base_score, layout.clone()));
 
     if what.subs && !groups.subs.is_empty() {
         let max_sub_depth = groups.subs.iter().map(|&si| layout.speakers[si].depth()).fold(SUB_SIZE_M, f64::max);
         let spots = sub_coarse_spots(room, max_sub_depth);
-        let (kernel_ref, grid_ref, subs_ref, spots_ref) = (&kernel, &grid, &groups.subs, &spots);
+        let (kernel_ref, grid_ref, subs_ref, spots_ref, kept_ref) = (&kernel, &grid, &groups.subs, &spots, &kept);
         let use_sub_align = layout.auto_align_subs;
         let mut updated: Vec<Option<(f64, Layout)>> = vec![None; top_seeds.len()];
         std::thread::scope(|scope| {
@@ -568,6 +672,7 @@ pub(super) fn optimize_front(layout: &Layout, what: OptimizeWhat, cancel: &Atomi
                         subs_ref,
                         spots_ref,
                         use_sub_align,
+                        kept_ref,
                         kernel_ref,
                         grid_ref,
                         cancel,
@@ -587,17 +692,17 @@ pub(super) fn optimize_front(layout: &Layout, what: OptimizeWhat, cancel: &Atomi
 
     top_seeds.sort_by(|a, b| b.0.total_cmp(&a.0));
     top_seeds.truncate(3);
-    if top_seeds.iter().all(|(_, l)| l != layout) {
+    if ruled(layout) && kept.clear_of_subs(layout) && top_seeds.iter().all(|(_, l)| l != layout) {
         top_seeds.push((base_score, layout.clone()));
     }
 
     let mut refined: Vec<Option<(Layout, f64)>> = vec![None; top_seeds.len()];
-    let (kernel_ref, grid_ref, groups_ref) = (&kernel, &grid, &groups);
+    let (kernel_ref, grid_ref, groups_ref, kept_ref) = (&kernel, &grid, &groups, &kept);
     std::thread::scope(|scope| {
         for ((_, seed), slot) in top_seeds.iter().zip(refined.iter_mut()) {
             scope.spawn(move || {
                 crate::threads::lower_current_thread_priority();
-                *slot = refine_local(seed, groups_ref, what, lock_seat_x, kernel_ref, grid_ref, cancel);
+                *slot = refine_local(seed, groups_ref, what, lock_seat_x, kept_ref, kernel_ref, grid_ref, cancel);
             });
         }
     });
@@ -608,7 +713,7 @@ pub(super) fn optimize_front(layout: &Layout, what: OptimizeWhat, cancel: &Atomi
     let use_full_stage2 =
         (layout.auto_align_subs || layout.auto_crossover) && layout.speakers.iter().any(PlannedSpeaker::is_active_sub);
     let mut best_layout = layout.clone();
-    let mut best_score = if use_full_stage2 && movable_clear_of_objects(layout, room, what) {
+    let mut best_score = if use_full_stage2 && base_score > f64::NEG_INFINITY {
         eval_overall_with_kernel_full(layout, &kernel, &grid)
     } else {
         base_score

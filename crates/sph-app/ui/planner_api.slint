@@ -665,6 +665,17 @@ export global Planner {
     in property <string> mixed-text;
     // The Arrange as grid pop-up is shown.
     in-out property <bool> grid-popup-open: false;
+    // The settings pop-up of Auto-place: its numbers as text (in the order of its fields), whether
+    // any is not the usual one, and what is wrong with the last one typed.
+    in-out property <bool> auto-rules-open: false;
+    // Counts up when the keyboard goes back to it, after a menu of the title bar.
+    in-out property <int> auto-rules-focus;
+    in property <[string]> auto-rules;
+    in property <bool> auto-rules-changed;
+    in-out property <string> auto-rules-note;
+    callback open-auto-rules();
+    callback auto-rule-entered(int, string);
+    callback auto-rules-reset();
     // Title of the primary selected item (shown in CanvasQuickSelectionBar). Empty when nothing is selected.
     in property <string> selected-title;
     in property <bool> selected-rotatable;
@@ -1000,17 +1011,8 @@ export global Planner {
     callback selected-sub-phase-text-entered(string);
     callback selected-sub-invert-toggled(bool);
     callback selected-sub-reset();
-    // What Auto-place moves: main speakers, subwoofers, seat, acoustic panels.
-    in property <bool> auto-speakers: true;
-    in property <bool> auto-subs: true;
-    in property <bool> auto-seat: true;
-    in property <bool> auto-treatment;
-    // Why there is nothing of it to move; empty if there is.
-    in property <string> auto-speakers-why;
-    in property <string> auto-subs-why;
-    in property <string> auto-seat-why;
-    in property <string> auto-treatment-why;
-    callback auto-place-choice-changed(bool, bool, bool, bool);
+    // Why Auto-place has nothing to move (everything pinned or disabled); empty if it has.
+    in property <string> auto-place-why;
     callback auto-place();
     callback cancel-auto-place();
     callback reset-room();

@@ -337,7 +337,7 @@ fn direct_sound(theta: f64, d_arr: f64, shadow_db: &Bands, norm_g: &Bands) -> Ba
 }
 
 /// The first reflections of every main speaker at each of `points`, as [`simulate`] finds them
-/// for the seat, without tracing any rays.
+/// for the seat, without tracing any rays. Disabled speakers do not play.
 pub(crate) fn first_reflections_at(layout: &Layout, points: &[Point3]) -> Vec<Vec<EarlyReflection>> {
     static NORM_G: std::sync::OnceLock<Bands> = std::sync::OnceLock::new();
     let norm_g = NORM_G.get_or_init(dir_mean);
@@ -345,7 +345,7 @@ pub(crate) fn first_reflections_at(layout: &Layout, points: &[Point3]) -> Vec<Ve
     let room = scene.dims;
     let frame = layout.aim_frame();
     let mains: Vec<(usize, PlannedSpeaker)> = (layout.speakers.iter().enumerate())
-        .filter(|(_, sp)| !sp.role.is_sub())
+        .filter(|(_, sp)| !sp.role.is_sub() && !sp.disabled)
         .map(|(i, sp)| (i, PlannedSpeaker { pos: room.clamp(sp.pos, 0.02), ..*sp }))
         .collect();
     let at = |point: &Point3| {

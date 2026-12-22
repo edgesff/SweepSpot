@@ -3,7 +3,7 @@
 
 use super::selection::prepare_cards_update;
 use super::{
-    build_selection_card_with_locks, commit_edit, parse_len, prepare_analysis_patch, prepare_full_patch,
+    build_selection_card_with_locks, commit_edit, finish_move, parse_len, prepare_analysis_patch, prepare_full_patch,
     prepare_guides_and_markers, prepare_items_update, request_heatmap, schedule_save, Controller, UiPatch,
 };
 use crate::Planner;
@@ -285,6 +285,7 @@ pub(super) fn apply_lift_text_for_item(c: &mut Controller, idx: usize, text: &st
 }
 
 fn live_mount_edit(ctrl: &Rc<RefCell<Controller>>, apply: impl FnOnce(&mut Controller) -> bool) {
+    finish_move(ctrl);
     let (ui, patch) = {
         let mut c = ctrl.borrow_mut();
         let prev_layout = if c.orient_drag_start_layout.is_none() { Some(c.layout.clone()) } else { None };
@@ -322,10 +323,10 @@ fn live_mount_edit(ctrl: &Rc<RefCell<Controller>>, apply: impl FnOnce(&mut Contr
 }
 
 fn commit_mount_edit(ctrl: &Rc<RefCell<Controller>>, apply: impl FnOnce(&mut Controller)) {
+    finish_move(ctrl);
     let (ui, patch, changed) = {
         let mut c = ctrl.borrow_mut();
         let opt_stopped = c.cancel_optimize();
-        c.stop_move_animation();
         let drag_prev = c.orient_drag_start_layout.take();
         let prev = drag_prev.unwrap_or_else(|| c.layout.clone());
         apply(&mut c);

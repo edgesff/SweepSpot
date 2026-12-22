@@ -2,8 +2,8 @@
 //! unified reflection-marker panel toggling (walls and ceiling), cancel Auto-place, room reset, and canvas toasts.
 
 use super::{
-    commit_edit, item_count, object_index, object_item, pick_next_main_role, prepare_full_patch, request_heatmap,
-    schedule_save, shift_axis_locks_inserted, shift_axis_locks_removed, Controller,
+    commit_edit, finish_move, item_count, object_index, object_item, pick_next_main_role, prepare_full_patch,
+    request_heatmap, schedule_save, shift_axis_locks_inserted, shift_axis_locks_removed, Controller,
 };
 use crate::{AppWindow, Planner};
 use slint::{ComponentHandle, SharedString, TimerMode};
@@ -242,6 +242,7 @@ pub(super) fn duplicate_objects_in_layout(layout: &mut Layout, sources: &[RoomOb
 
 /// Duplicate the given item indices (speakers, subwoofers, furniture, treatment) as one undo step.
 pub(super) fn duplicate_items(ctrl: &Rc<RefCell<Controller>>, indices: Vec<usize>) {
+    finish_move(ctrl);
     let outcome = {
         let mut c = ctrl.borrow_mut();
         let count = item_count(&c.layout);

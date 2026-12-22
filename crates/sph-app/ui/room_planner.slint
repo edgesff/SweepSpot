@@ -12,6 +12,7 @@ import { PlannerCanvas } from "planner_canvas.slint";
 import { PlannerInspector } from "planner_inspector.slint";
 import { PanelTypeEditor } from "planner_panel_types.slint";
 import { CeilingGridPopup } from "planner_ceiling_grid.slint";
+import { AutoRulesPopup } from "planner_auto_rules.slint";
 
 component VerticalSplitter inherits Rectangle {
     in property <bool> active: true;
@@ -106,6 +107,16 @@ export component RoomPlanner inherits Rectangle {
             if (Planner.grid-popup-open) {
                 if (event.text == Key.Escape) {
                     Planner.grid-popup-open = false;
+                    return accept;
+                }
+                return reject;
+            }
+
+            // And the settings of Auto-place.
+            if (Planner.auto-rules-open) {
+                if (event.text == Key.Escape) {
+                    Planner.auto-rules-open = false;
+                    planner-focus.focus();
                     return accept;
                 }
                 return reject;
@@ -311,6 +322,15 @@ export component RoomPlanner inherits Rectangle {
             height: parent.height;
             close => {
                 Planner.grid-popup-open = false;
+                planner-focus.focus();
+            }
+        }
+
+        if Planner.auto-rules-open: AutoRulesPopup {
+            width: parent.width;
+            height: parent.height;
+            close => {
+                Planner.auto-rules-open = false;
                 planner-focus.focus();
             }
         }

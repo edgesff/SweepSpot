@@ -163,6 +163,7 @@ fn connect_options_and_history_callbacks(p: &Planner<'_>, ctrl: &Rc<RefCell<Cont
             let eq = EqPlan::from_index(pg.get_eq_index().clamp(0, 2));
             let live = pg.get_liveliness_index();
 
+            finish_move(&ctrl);
             let (patch, need_hm) = {
                 let mut c = ctrl.borrow_mut();
                 // Only an actual change of the control rewrites the RT60 (a hand-edited value stays).
@@ -291,23 +292,12 @@ fn connect_options_and_history_callbacks(p: &Planner<'_>, ctrl: &Rc<RefCell<Cont
         p.on_auto_place(move || {
             let Some(ctrl) = weak.upgrade() else { return };
             // A move that is still shown ends first, so that the search starts from its target.
-            let ended = {
-                let mut c = ctrl.borrow_mut();
-                c.stop_move_animation().then(|| (c.ui.upgrade(), prepare_full_patch(&mut c, false)))
-            };
-            if let Some((ui, patch)) = ended {
-                if let Some(ui) = ui {
-                    patch.apply(&ui);
-                }
-                schedule_save(&ctrl);
-            }
-            let choice = ctrl.borrow().auto_place;
-            if !anything_to_place(&ctrl.borrow().layout, choice.what(), choice.treatment) {
-                let text = "Nothing to place: what is chosen is pinned, disabled or not in the plan.";
-                item_ops::show_toast(&ctrl, 0, text);
+            finish_move(&ctrl);
+            if !anything_to_place(&ctrl.borrow().layout, AUTO_PLACE_ALL, true) {
+                item_ops::show_toast(&ctrl, 0, NOTHING_TO_PLACE);
                 return;
             }
-            let (ui_weak, start_layout, old_score, opt_gen, cancel) = {
+            let (ui_weak, start_layout, old_score, opt_gen, cancel, keep, rules) = {
                 let mut c = ctrl.borrow_mut();
                 if c.optimizing {
                     return;
@@ -318,7 +308,9 @@ fn connect_options_and_history_callbacks(p: &Planner<'_>, ctrl: &Rc<RefCell<Cont
                 c.opt_cancel = cancel.clone();
                 // While the room's modes are being solved, `analysis` is for an earlier layout.
                 let old_score = (!c.modes_pending).then_some(c.analysis.scores.overall);
-                (c.ui.clone(), c.layout.clone(), old_score, c.opt_gen, cancel)
+                // A locked distance stays as it is: the listening triangle moves as a whole.
+                let keep = KeepDistances { lr: c.lr_distance_lock, head: c.head_distance_lock };
+                (c.ui.clone(), c.layout.clone(), old_score, c.opt_gen, cancel, keep, c.auto_rules)
             };
             if let Some(ui) = ui_weak.upgrade() {
                 ui.global::<Planner>().set_optimizing(true);
@@ -327,7 +319,7 @@ fn connect_options_and_history_callbacks(p: &Planner<'_>, ctrl: &Rc<RefCell<Cont
             std::thread::spawn(move || {
                 sph_core::threads::lower_current_thread_priority();
                 let old_score = old_score.unwrap_or_else(|| analyze(&start_layout).scores.overall);
-                let found = auto_place(&start_layout, choice.what(), choice.treatment, &cancel);
+                let found = auto_place_keeping(&start_layout, AUTO_PLACE_ALL, true, keep, Some(rules), &cancel);
                 let result = found.map(|best| {
                     let score = analyze(&best.layout).scores.overall;
                     (best, score)
@@ -338,24 +330,6 @@ fn connect_options_and_history_callbacks(p: &Planner<'_>, ctrl: &Rc<RefCell<Cont
                     });
                 });
             });
-        });
-    }
-
-    // ---- auto-place-choice-changed ----
-    {
-        let weak = Rc::downgrade(ctrl);
-        p.on_auto_place_choice_changed(move |speakers, subs, seat, treatment| {
-            let Some(ctrl) = weak.upgrade() else { return };
-            let choice = AutoPlaceChoice { speakers, subs, seat, treatment };
-            let ui = {
-                let mut c = ctrl.borrow_mut();
-                c.auto_place = choice;
-                c.ui.upgrade()
-            };
-            if let Some(ui) = ui {
-                push_auto_place_choice(&ui, choice);
-            }
-            schedule_save(&ctrl);
         });
     }
 

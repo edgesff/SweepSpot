@@ -769,7 +769,7 @@ mod tests {
                 assert!(m.kind == 4 && matches!(action, MarkerAction::None), "{}", m.label);
                 assert!(m.label.ends_with("reflection off the bay window"), "{}", m.label);
                 angled += 1;
-            } else if let MarkerAction::TogglePanel { wall, coord, panel, through, x, y, z } = *action {
+            } else if let MarkerAction::TogglePanel { wall, coord, panel, through, x, y, z, .. } = *action {
                 assert!(m.kind == 0 && m.label.ends_with(" wall"), "{}", m.label);
                 // One click puts a wall panel over the point, the next takes it away again.
                 let mut l = lay.clone();

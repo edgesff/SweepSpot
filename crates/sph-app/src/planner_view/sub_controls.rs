@@ -2,8 +2,8 @@
 
 use super::selection::prepare_cards_update;
 use super::{
-    build_selection_card_with_locks, commit_edit, prepare_analysis_patch, prepare_full_patch, request_heatmap,
-    schedule_save, speaker_color, speaker_name, with_active, Controller, UiPatch,
+    build_selection_card_with_locks, commit_edit, finish_move, prepare_analysis_patch, prepare_full_patch,
+    request_heatmap, schedule_save, speaker_color, speaker_name, with_active, Controller, UiPatch,
 };
 use crate::{AppWindow, Planner, PlannerSubItem};
 use slint::ComponentHandle;
@@ -209,6 +209,7 @@ pub(super) fn live_edit_sub_at_item(
     item_idx: usize,
     mutate: impl FnOnce(&mut SubTune),
 ) {
+    finish_move(ctrl);
     let (ui, patch) = {
         let mut c = ctrl.borrow_mut();
         let Some(sp_idx) = item_idx.checked_sub(1).filter(|&i| i < c.layout.speakers.len()) else {
@@ -520,6 +521,7 @@ pub fn live_set_sub_tune(speaker_index: usize, mutate: impl FnOnce(&mut SubTune)
             return;
         }
         // Bass Graphs tab is active: mutate layout in-place without planner analyze/patch churn.
+        finish_move(&ctrl);
         let mut c = ctrl.borrow_mut();
         if c.layout.speakers.get(speaker_index).is_none_or(|s| !s.role.is_sub()) {
             return;

@@ -23,6 +23,27 @@ pub(super) fn schedule_save(ctrl: &Rc<RefCell<Controller>>) {
     });
 }
 
+/// End a move that is still shown and show everything at its target, as the end of the move
+/// would. An edit calls this before it reads or changes the layout, so that it works on where
+/// things are going, not on where they are drawn half-way.
+pub(super) fn finish_move(ctrl: &Rc<RefCell<Controller>>) {
+    let ended = {
+        let mut c = ctrl.borrow_mut();
+        let tip = c.move_anim.as_mut().and_then(|anim| anim.banner_on_finish.take());
+        c.stop_move_animation().then(|| {
+            c.banner_tip = tip;
+            (c.ui.upgrade(), prepare_full_patch(&mut c, false))
+        })
+    };
+    let Some((ui, patch)) = ended else { return };
+    if let Some(ui) = ui {
+        patch.apply(&ui);
+    }
+    request_heatmap(ctrl, false, true);
+    schedule_ghost_clear(ctrl, GHOST_CLEAR_MS);
+    schedule_save(ctrl);
+}
+
 pub(super) fn schedule_ghost_clear(ctrl: &Rc<RefCell<Controller>>, delay_ms: u64) {
     let weak = Rc::downgrade(ctrl);
     let c = ctrl.borrow();
@@ -551,6 +572,23 @@ pub(super) fn panels_moved_text(
     }
 }
 
+/// How Left, Right and the seat stand now, and what the rules for it came to.
+fn spacing_text(layout: &Layout, found: SpacingFound) -> Option<String> {
+    let s = spacing(layout)?;
+    let len = units::len;
+    let how = match found {
+        SpacingFound::Kept | SpacingFound::Set => "",
+        SpacingFound::Narrower => " The full width did not fit.",
+        SpacingFound::NoRoom => " Left, Right and the seat stay: no place in this room keeps to all the settings.",
+    };
+    let sides = len(s.sides.0.min(s.sides.1));
+    Some(format!(
+        "Speakers {} apart, {} from the seat, {sides} from the side walls.{how}",
+        len(s.apart),
+        len(s.to_seat)
+    ))
+}
+
 pub(super) fn on_optimize_finished(
     ui: &AppWindow,
     ctrl: &Rc<RefCell<Controller>>,
@@ -566,22 +604,30 @@ pub(super) fn on_optimize_finished(
         }
         c.optimizing = false;
         // Moving the seat or a speaker off a bed or desk is worth it even if it costs points.
-        let choice = c.auto_place;
-        let blocked = |l: &Layout| chosen_blocked_by_objects(l, choice.what());
-        let freed = |best: &Layout| blocked(&start_layout) && !blocked(best);
+        let freed = |best: &Layout| blocked_by_objects(&start_layout) && !blocked_by_objects(best);
         match result {
-            Some((Placement { layout: best, panels_moved, reflections_drop_db }, new_score))
-                if best != start_layout && (panels_moved > 0 || new_score > old_score + 0.25 || freed(&best)) =>
+            Some((
+                Placement { layout: best, panels_moved, reflections_drop_db, spacing: found, way_cleared },
+                new_score,
+            )) if best != start_layout
+                && (panels_moved > 0
+                    || new_score > old_score + 0.25
+                    || freed(&best)
+                    || way_cleared
+                    || matches!(found, SpacingFound::Set | SpacingFound::Narrower)) =>
             {
                 let freed_lower = freed(&best) && new_score < old_score;
                 let tip = PlannerTip {
                     kind: if freed_lower { 0 } else { 1 },
                     lab_id: -1,
-                    detail: if freed_lower {
-                        "The best spots were under furniture. Pin what must stay, or move the furniture, to compare."
-                            .into()
-                    } else {
-                        "".into()
+                    detail: {
+                        let mut detail = spacing_text(&best, found).unwrap_or_default();
+                        if freed_lower {
+                            let why = "The best spots were under furniture. Pin what must stay, or move the \
+                                       furniture, to compare.";
+                            detail = format!("{why} {detail}").trim_end().to_string();
+                        }
+                        detail.into()
                     },
                     text: if freed(&best) {
                         if freed_lower {
@@ -592,8 +638,16 @@ pub(super) fn on_optimize_finished(
                     } else if panels_moved > 0 {
                         let others_too = best.seat != start_layout.seat || best.speakers != start_layout.speakers;
                         panels_moved_text(panels_moved, others_too, reflections_drop_db, old_score, new_score)
+                    } else if way_cleared && !matches!(found, SpacingFound::Set | SpacingFound::Narrower) {
+                        format!(
+                            "Auto-place moved a subwoofer out of the way from the door: score {old_score:.0} → {new_score:.0}."
+                        )
                     } else if new_score.round() > old_score.round() {
                         format!("Auto-place raised the score from {old_score:.0} to {new_score:.0}.")
+                    } else if new_score < old_score {
+                        format!(
+                            "Auto-place set the seat and speakers by its settings: score {old_score:.0} → {new_score:.0}."
+                        )
                     } else {
                         format!("Auto-place fine-tuned the layout (+{:.1} points).", new_score - old_score)
                     }
@@ -601,22 +655,24 @@ pub(super) fn on_optimize_finished(
                 };
                 Ok((best, tip))
             }
-            Some(_) => {
-                let chosen = |sub: bool| if sub { choice.subs } else { choice.speakers };
-                let any_pinned = (choice.seat && c.layout.seat_pinned)
-                    || c.layout.speakers.iter().any(|sp| sp.pinned && chosen(sp.role.is_sub()))
-                    || (choice.treatment && c.layout.objects.iter().any(|o| o.pinned && o.kind.is_wall_panel()));
-                let no_wall = choice.treatment && c.layout.objects.iter().any(|o| panel_off_the_wall(c.layout.room, o));
-                let text = if no_wall {
+            Some((placement, _)) => {
+                let any_pinned = c.layout.seat_pinned
+                    || c.layout.speakers.iter().any(|sp| sp.pinned)
+                    || c.layout.objects.iter().any(|o| o.pinned && o.kind.is_wall_panel());
+                let mains_play = c.layout.speakers.iter().any(|s| !s.disabled && !s.role.is_sub());
+                let no_wall = mains_play && c.layout.objects.iter().any(|o| panel_off_the_wall(c.layout.room, o));
+                let text = if placement.spacing == SpacingFound::NoRoom {
+                    "Auto-place found nothing better."
+                } else if no_wall {
                     "No open wall has room for the panels that stand in the room."
                 } else if any_pinned {
                     "Already the best layout the model finds with these pins."
-                } else if !(choice.speakers && choice.subs && choice.seat) {
-                    "Already the best places the model finds for what is chosen."
                 } else {
                     "Already the best layout the model finds."
                 };
-                c.banner_tip = Some(PlannerTip { kind: 0, text: text.into(), detail: "".into(), lab_id: -1 });
+                let detail = spacing_text(&start_layout, placement.spacing).unwrap_or_default();
+                let text = if detail.is_empty() { text.to_string() } else { format!("{text} {detail}") };
+                c.banner_tip = Some(PlannerTip { kind: 0, text: text.as_str().into(), detail: "".into(), lab_id: -1 });
                 Err((build_tips(&c.analysis, c.banner_tip.as_ref()), Some((0, text.to_string()))))
             }
             None => Err((build_tips(&c.analysis, c.banner_tip.as_ref()), None)),
@@ -638,9 +694,10 @@ pub(super) fn on_optimize_finished(
 }
 
 pub(super) fn apply_history_step(ctrl: &Rc<RefCell<Controller>>, is_undo: bool) {
+    // A move still shown becomes the last step first: undo then takes it back.
+    finish_move(ctrl);
     let (ui, patch) = {
         let mut c = ctrl.borrow_mut();
-        c.stop_move_animation();
         let current = c.layout.clone();
         let restored = if is_undo { c.undo.undo(current) } else { c.undo.redo(current) };
         let Some(next) = restored else { return };

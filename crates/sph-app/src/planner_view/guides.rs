@@ -12,6 +12,7 @@ pub(super) enum MarkerAction {
     },
     /// Put a panel over this reflection point, or take away the one covering it.
     TogglePanel {
+        speaker: usize,
         wall: Wall,
         coord: Option<f64>,
         /// The wall panel whose front face the reflection is off, if any: the one to take away.
@@ -25,6 +26,21 @@ pub(super) enum MarkerAction {
     },
     /// Put a ceiling panel under this ceiling reflection point, or take away the one covering it.
     ToggleCeilingPanel(sph_core::planner::CeilingReflection),
+}
+
+impl MarkerAction {
+    /// Whether this is the marker `before` was for, which may have moved since: the reflection of
+    /// the same speaker off the same wall, or off the ceiling.
+    pub(super) fn is_same_as(&self, before: &MarkerAction) -> bool {
+        match (self, before) {
+            (
+                Self::TogglePanel { speaker, wall, coord, .. },
+                Self::TogglePanel { speaker: of, wall: off, coord: at, .. },
+            ) => (speaker, wall, coord) == (of, off, at),
+            (Self::ToggleCeilingPanel(now), Self::ToggleCeilingPanel(was)) => now.speaker == was.speaker,
+            _ => false,
+        }
+    }
 }
 
 /// Find the best cell within `SUGGEST_RADIUS_M` of `(ix, iy)` where the item can really go
@@ -341,6 +357,7 @@ fn add_stereo_and_reflection_guides(
             // The click works on the wall: a panel goes on it, or the one that takes the
             // reflection, or else the one in front of this point of the wall, goes.
             actions.push(MarkerAction::TogglePanel {
+                speaker: refl.speaker,
                 wall: refl.wall,
                 coord: panel_coord,
                 panel: refl.panel,

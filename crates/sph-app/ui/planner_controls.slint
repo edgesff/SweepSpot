@@ -15,49 +15,6 @@ import { PlannerTreatmentPicker } from "planner_treatment_picker.slint";
 import { SeatWeightsCard } from "planner_seat_weights.slint";
 import { PlannerListeningSection } from "planner_listening_section.slint";
 
-// One of the choices above Auto-place: on (filled) or off, or greyed out with nothing to move.
-component AutoChoice inherits Rectangle {
-    in property <string> label;
-    in property <bool> chosen;
-    in property <string> tip;
-    // Why there is nothing to move; empty if there is.
-    in property <string> why;
-    callback toggled();
-    property <bool> on: root.chosen && root.why == "";
-
-    height: 24px;
-    opacity: root.why == "" ? 1.0 : 0.45;
-    min-width: name.preferred-width + 10px;
-    horizontal-stretch: 1;
-    border-radius: 6px;
-    background: root.on ? Theme.accent-soft
-        : root.why != "" ? Theme.sunken
-        : touch.pressed ? Theme.line-strong
-        : touch.has-hover ? Theme.card-hover : Theme.sunken;
-    border-width: 1px;
-    border-color: root.on ? Theme.accent.with-alpha(0.75) : touch.has-hover && root.why == "" ? Theme.line-strong : Theme.line;
-    animate background, border-color { duration: 100ms; }
-
-    name := Text {
-        text: root.label;
-        font-size: 10.5px;
-        font-weight: root.on ? 750 : 600;
-        color: root.on ? Theme.accent : Theme.muted;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-    touch := TipArea {
-        enabled: !Planner.optimizing;
-        tip: root.why != "" ? root.why : root.tip;
-        mouse-cursor: root.why == "" ? pointer : default;
-        clicked => {
-            if (root.why == "") {
-                root.toggled();
-            }
-        }
-    }
-}
-
 export component PlannerControls inherits Rectangle {
     in property <length> panel-width: 256px;
     in property <bool> props-pinned: false;
@@ -577,104 +534,97 @@ export component PlannerControls inherits Rectangle {
                 }
             }
 
-            // What Auto-place moves.
             HorizontalLayout {
-                spacing: 4px;
-                AutoChoice {
-                    label: "Speakers";
-                    chosen: Planner.auto-speakers;
-                    why: Planner.auto-speakers-why;
-                    tip: "Let Auto-place move the main speakers.";
-                    toggled => { Planner.auto-place-choice-changed(!Planner.auto-speakers, Planner.auto-subs, Planner.auto-seat, Planner.auto-treatment); }
-                }
-                AutoChoice {
-                    label: "Sub";
-                    chosen: Planner.auto-subs;
-                    why: Planner.auto-subs-why;
-                    tip: "Let Auto-place move the subwoofers.";
-                    toggled => { Planner.auto-place-choice-changed(Planner.auto-speakers, !Planner.auto-subs, Planner.auto-seat, Planner.auto-treatment); }
-                }
-                AutoChoice {
-                    label: "Seat";
-                    chosen: Planner.auto-seat;
-                    why: Planner.auto-seat-why;
-                    tip: "Let Auto-place move the listening seat.";
-                    toggled => { Planner.auto-place-choice-changed(Planner.auto-speakers, Planner.auto-subs, !Planner.auto-seat, Planner.auto-treatment); }
-                }
-                AutoChoice {
-                    label: "Treatment";
-                    chosen: Planner.auto-treatment;
-                    why: Planner.auto-treatment-why;
-                    tip: "Let Auto-place move the acoustic panels in the plan to where they treat the strongest early reflections. Wall panels go on open wall, also those standing in the room, and ceiling panels stay on the ceiling. Pin a panel to keep it where it is. Bass traps are not moved.";
-                    toggled => { Planner.auto-place-choice-changed(Planner.auto-speakers, Planner.auto-subs, Planner.auto-seat, !Planner.auto-treatment); }
-                }
-            }
+                spacing: 6px;
 
-            auto-btn := Rectangle {
-                property <bool> ready: Planner.optimizing
-                    || (Planner.auto-speakers && Planner.auto-speakers-why == "")
-                    || (Planner.auto-subs && Planner.auto-subs-why == "")
-                    || (Planner.auto-seat && Planner.auto-seat-why == "")
-                    || (Planner.auto-treatment && Planner.auto-treatment-why == "");
-                height: 38px;
-                border-radius: 9px;
-                opacity: self.ready ? 1.0 : 0.45;
-                background: !self.ready ? Theme.muted : Planner.optimizing
-                    ? (auto-touch.pressed
-                        ? Theme.amber.darker(0.18)
-                        : auto-touch.has-hover ? Theme.amber : Theme.accent-fill.with-alpha(0.82))
-                    : auto-touch.pressed
-                    ? Theme.accent-fill.darker(0.14)
-                    : auto-touch.has-hover ? Theme.accent-fill.brighter(0.08) : Theme.accent-fill;
-                animate background { duration: 120ms; }
+                auto-btn := Rectangle {
+                    property <bool> ready: Planner.optimizing || Planner.auto-place-why == "";
+                    height: 38px;
+                    horizontal-stretch: 1;
+                    border-radius: 9px;
+                    opacity: self.ready ? 1.0 : 0.45;
+                    background: !self.ready ? Theme.muted : Planner.optimizing
+                        ? (auto-touch.pressed
+                            ? Theme.amber.darker(0.18)
+                            : auto-touch.has-hover ? Theme.amber : Theme.accent-fill.with-alpha(0.82))
+                        : auto-touch.pressed
+                        ? Theme.accent-fill.darker(0.14)
+                        : auto-touch.has-hover ? Theme.accent-fill.brighter(0.08) : Theme.accent-fill;
+                    animate background { duration: 120ms; }
 
-                HorizontalLayout {
-                    alignment: center;
-                    spacing: 8px;
-
-                    if !Planner.optimizing: VerticalLayout {
+                    HorizontalLayout {
                         alignment: center;
-                        Path {
-                            width: 15px;
-                            height: 15px;
-                            viewbox-width: 16;
-                            viewbox-height: 16;
-                            stroke: white;
-                            stroke-width: 1.5px;
-                            stroke-line-cap: round;
-                            commands: "M 3 8 A 5 5 0 1 0 13 8 A 5 5 0 1 0 3 8 M 8 0.8 L 8 4 M 8 12 L 8 15.2 M 0.8 8 L 4 8 M 12 8 L 15.2 8";
+                        spacing: 8px;
+
+                        if !Planner.optimizing: VerticalLayout {
+                            alignment: center;
+                            Path {
+                                width: 15px;
+                                height: 15px;
+                                viewbox-width: 16;
+                                viewbox-height: 16;
+                                stroke: white;
+                                stroke-width: 1.5px;
+                                stroke-line-cap: round;
+                                commands: "M 3 8 A 5 5 0 1 0 13 8 A 5 5 0 1 0 3 8 M 8 0.8 L 8 4 M 8 12 L 8 15.2 M 0.8 8 L 4 8 M 12 8 L 15.2 8";
+                            }
+                        }
+
+                        if Planner.optimizing: VerticalLayout {
+                            alignment: center;
+                            PlannerSpinner { size: 15px; tint: white; }
+                        }
+
+                        Text {
+                            text: Planner.optimizing
+                                ? (auto-touch.has-hover ? "Cancel Auto-place" : "Optimizing… (Cancel)")
+                                : "Auto-place";
+                            font-size: 13px;
+                            font-weight: 700;
+                            color: white;
+                            vertical-alignment: center;
                         }
                     }
 
-                    if Planner.optimizing: VerticalLayout {
-                        alignment: center;
-                        PlannerSpinner { size: 15px; tint: white; }
-                    }
-
-                    Text {
-                        text: Planner.optimizing
-                            ? (auto-touch.has-hover ? "Cancel Auto-place" : "Optimizing… (Cancel)")
-                            : "Auto-place";
-                        font-size: 13px;
-                        font-weight: 700;
-                        color: white;
-                        vertical-alignment: center;
+                    auto-touch := TipArea {
+                        tip: Planner.optimizing
+                            ? "Click (or press Esc) to cancel Auto-place"
+                            : auto-btn.ready
+                            ? "Search for better places for the seat, the speakers and the acoustic panels. Pinned items stay put."
+                            : Planner.auto-place-why;
+                        mouse-cursor: auto-btn.ready ? pointer : default;
+                        clicked => {
+                            if (Planner.optimizing) {
+                                Planner.cancel-auto-place();
+                            } else if (auto-btn.ready) {
+                                Planner.auto-place();
+                            }
+                        }
                     }
                 }
 
-                auto-touch := TipArea {
-                    tip: Planner.optimizing
-                        ? "Click (or press Esc) to cancel Auto-place"
-                        : auto-btn.ready
-                        ? "Search for better places for what is chosen above. Pinned items stay put."
-                        : "Choose above what Auto-place may move.";
-                    mouse-cursor: auto-btn.ready ? pointer : default;
-                    clicked => {
-                        if (Planner.optimizing) {
-                            Planner.cancel-auto-place();
-                        } else if (auto-btn.ready) {
-                            Planner.auto-place();
-                        }
+                Rectangle {
+                    width: 38px;
+                    height: 38px;
+                    border-radius: 9px;
+                    background: rules-touch.pressed ? Theme.line-strong : rules-touch.has-hover ? Theme.card-hover : Theme.card;
+                    border-width: 1px;
+                    border-color: rules-touch.has-hover ? Theme.line-strong : Theme.line;
+                    animate background, border-color { duration: 120ms; }
+                    Path {
+                        width: 16px;
+                        height: 16px;
+                        viewbox-width: 16;
+                        viewbox-height: 16;
+                        stroke: Theme.text;
+                        stroke-width: 1.5px;
+                        stroke-line-cap: round;
+                        commands: Icons.sliders;
+                    }
+                    rules-touch := TipArea {
+                        tip: "Auto-place settings: how wide the speakers stand, and what keeps the room usable";
+                        mouse-cursor: pointer;
+                        clicked => { Planner.open-auto-rules(); }
                     }
                 }
             }

@@ -35,12 +35,16 @@ mod planner_side;
 mod planner_sub;
 mod planner_volume;
 mod reflections;
+mod spacing;
 mod speaker_set;
 mod tips;
 mod tips_room;
+mod usable;
 
 #[cfg(test)]
 mod extra_tests;
+#[cfg(test)]
+mod optimize_keep_tests;
 #[cfg(test)]
 mod panel_face_tests;
 #[cfg(test)]
@@ -53,9 +57,9 @@ pub(crate) use bass_eval::is_front_main;
 pub use bass_eval::{resolve_planner_bass_band, SEAT_PITCH_M};
 pub use frame::{listener_facing, snap8, Anchor, Dir};
 pub use heatmap::{heatmap, MapMask};
-pub use optimize::{blocked_by_objects, chosen_blocked_by_objects};
-pub use optimize_search::optimize;
-pub use optimize_treatment::{anything_to_place, auto_place, movable_panel, panel_off_the_wall, Placement};
+pub use optimize::blocked_by_objects;
+pub use optimize_search::{optimize, optimize_keeping};
+pub use optimize_treatment::{anything_to_place, auto_place, auto_place_keeping, panel_off_the_wall, Placement};
 pub use planner_bass::{PlannerBassComponent, PlannerBassContext, SeatSpread};
 pub use planner_mount::{
     BOOKSHELF_BELOW_TWEETER_M, DEFAULT_DESKTOP_STAND_M, DEFAULT_FLOOR_STAND_M, MAIN_ABOVE_TWEETER_M,
@@ -74,7 +78,9 @@ pub use planner_orient::{
 pub use planner_side::{side_heatmap, side_heatmap_at, side_heatmap_on_axis, side_slice_pos, side_slice_x, SideAxis};
 pub use planner_sub::{PlannedSubAlignment, PLANNER_AUTO_CROSSOVERS_HZ};
 pub use planner_volume::{wave_volume, WaveVolume};
+pub use spacing::{spacing, Spacing, SpacingFound, SpacingRules};
 pub use speaker_set::{SetAsideSpeaker, SET_ASIDE_MAX};
+pub use usable::RoomRules;
 
 use bass_eval::*;
 use boundary::*;
@@ -97,7 +103,9 @@ use planner_orient::{
 };
 use planner_sub::{sub_align_dt, sub_align_dt_by, SubEvalMode};
 use reflections::*;
+use spacing::*;
 use tips::build_tips;
+use usable::Usable;
 
 use crate::channels::Role;
 use crate::freq_limits::RatingFreqLimits;
@@ -729,4 +737,13 @@ pub struct OptimizeWhat {
     pub seat: bool,
     pub mains: bool,
     pub subs: bool,
+}
+
+/// Distances [`optimize_keeping`] keeps as they are (the distance locks of the Properties panel).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeepDistances {
+    /// The distance between the Left and Right speakers.
+    pub lr: bool,
+    /// The distance from the seat to the Left and Right speakers (their mean).
+    pub head: bool,
 }

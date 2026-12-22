@@ -177,6 +177,8 @@ export component PropField inherits VerticalLayout {
                     horizontal-stretch: 1;
                     min-width: 20px;
                     forward-focus: edit;
+                    // Tab goes from one text to the next, without a stop here.
+                    focus-on-tab-navigation: false;
                     capture-key-pressed(event) => {
                         if (edit.has-focus && (event.text == Key.Tab || event.text == Key.Backtab)) {
                             let backward = event.text == Key.Backtab || event.modifiers.shift;

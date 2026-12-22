@@ -99,6 +99,256 @@ pub(super) fn classify_speakers(layout: &Layout) -> SpeakerGroups {
     SpeakerGroups { front_lr, other_pairs, solo_mains, subs }
 }
 
+/// The locked distances of [`KeepDistances`], measured before the search, m.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct KeptLengths {
+    /// Left–Right spacing across the floor.
+    spacing: Option<f64>,
+    /// Mean distance from the seat to Left and Right.
+    head: Option<f64>,
+    /// With `head`: the distance from the seat to a centre speaker (it keeps it too).
+    centre: Option<f64>,
+    /// How far apart the pair and the seat must stand, for what is not locked.
+    rules: Option<SpacingRules>,
+}
+
+impl KeptLengths {
+    pub(super) fn head(&self) -> Option<f64> {
+        self.head
+    }
+
+    /// The lengths `keep` locks in `layout`. Without an active Left and Right pair there are
+    /// none: then [`Self::freezes`] tells whether the seat and speakers must stay put.
+    pub(super) fn of(layout: &Layout, keep: KeepDistances, rules: Option<SpacingRules>) -> Self {
+        let Some((li, ri)) = active_lr(layout).filter(|_| keep.lr || keep.head) else {
+            return Self { rules, ..Self::default() };
+        };
+        let (l, r, seat) = (layout.speakers[li].pos, layout.speakers[ri].pos, layout.seat);
+        let centre = layout.speakers.iter().find(|s| s.role == Role::Center && !s.disabled);
+        Self {
+            spacing: keep.lr.then(|| (l.x - r.x).hypot(l.y - r.y)),
+            head: keep.head.then(|| 0.5 * (l.dist(&seat) + r.dist(&seat))),
+            centre: centre.filter(|_| keep.head).map(|c| c.pos.dist(&seat)),
+            rules,
+        }
+    }
+
+    /// Whether Left, Right and the seat of `layout` stand at the locked lengths.
+    pub(super) fn hold_in(&self, layout: &Layout) -> bool {
+        let keep = KeepDistances { lr: self.spacing.is_some(), head: self.head.is_some() };
+        let now = Self::of(layout, keep, None);
+        let same = |a: Option<f64>, b: Option<f64>| a.zip(b).is_none_or(|(a, b)| (a - b).abs() < 0.01);
+        same(self.spacing, now.spacing) && same(self.head, now.head)
+    }
+
+    /// The head lock is on but there is no active Left and Right to keep it by: the seat and the
+    /// main speakers stay where they are, as dragging them with the lock on keeps them together.
+    /// (The Left–Right lock alone holds nothing without both of them.)
+    pub(super) fn freezes(layout: &Layout, keep: KeepDistances) -> bool {
+        keep.head && active_lr(layout).is_none()
+    }
+}
+
+/// The active Left and Right speakers.
+pub(super) fn active_lr(layout: &Layout) -> Option<(usize, usize)> {
+    let find = |role: Role| layout.speakers.iter().position(|s| s.role == role && !s.disabled);
+    Some((find(Role::Left)?, find(Role::Right)?))
+}
+
+/// The square of the distance across the floor at which two speakers the same way off, `za` and `zb`
+/// above the seat, are `d` from it on average.
+fn floor_dist_sq(d: f64, za: f64, zb: f64) -> f64 {
+    let (a, b) = (za * za, zb * zb);
+    d * d - 0.5 * (a + b) + (a - b).powi(2) / (16.0 * d * d).max(1e-9)
+}
+
+/// Whether a search of `what` in `layout` may move Left and Right, and the seat.
+pub(super) fn moves(layout: &Layout, what: OptimizeWhat) -> (bool, bool) {
+    let lr = active_lr(layout);
+    (what.mains && lr.is_some() && classify_speakers(layout).front_lr == lr, what.seat && !layout.seat_pinned)
+}
+
+/// `rules` for a search of `what` in `layout` that keeps the distances in `keep`; `None` if it can
+/// change nothing they are about. `head`: the locked distance to the seat, if it is not that of `layout`.
+pub(super) fn limits_of(
+    layout: &Layout,
+    what: OptimizeWhat,
+    keep: KeepDistances,
+    rules: SpacingRules,
+    head: Option<f64>,
+) -> Option<SpacingLimits> {
+    let lr = active_lr(layout)?;
+    let (pair_moves, seat_moves) = moves(layout, what);
+    let apart = pair_moves && !keep.lr;
+    let ratio = (pair_moves || seat_moves) && !(keep.head && !apart);
+    let axis = snap8(layout.mirror_axis());
+    let corner = axis.0.abs() > 0.1 && axis.1.abs() > 0.1;
+    let room = safe_room(layout.room);
+    let mut start = measure(layout, room, lr)?;
+    if let Some(d) = head {
+        let z = |i: usize| layout.speakers[i].pos.z - layout.seat.z;
+        start.to_seat = floor_dist_sq(d, z(lr.0), z(lr.1)).max(0.0).sqrt();
+    }
+    let usable = |r: RoomRules| Usable::new(layout, room, r, lr, (pair_moves, seat_moves));
+    (pair_moves || seat_moves).then(|| SpacingLimits {
+        rules,
+        lr,
+        apart,
+        ratio,
+        corner,
+        start,
+        head: keep.head,
+        usable: rules.room.map(usable),
+    })
+}
+
+/// The listening triangle a search keeps: [`KeptLengths`] for the layout it searches, whose
+/// Left and Right stay mirrored about the mirror axis `axis` through the seat.
+#[derive(Clone, Debug, Default)]
+pub(super) struct KeptTriangle {
+    lengths: KeptLengths,
+    rules: Option<SpacingRules>,
+    lr: Option<(usize, usize)>,
+    /// Whether the search may move Left and Right (not pinned).
+    pair_moves: bool,
+    /// A centre speaker the search may move.
+    centre: Option<usize>,
+    axis: Dir,
+    limits: Option<SpacingLimits>,
+    /// With rules for a usable room but nothing else to limit: the ways past the subwoofers.
+    ways: Option<Usable>,
+    /// Whether the subwoofers are clear of the ways, and are to stay so.
+    subs_clear: bool,
+}
+
+impl KeptTriangle {
+    pub(super) fn new(layout: &Layout, lengths: KeptLengths, groups: &SpeakerGroups, what: OptimizeWhat) -> Self {
+        let keep = KeepDistances { lr: lengths.spacing.is_some(), head: lengths.head.is_some() };
+        let limits = lengths.rules.and_then(|rules| limits_of(layout, what, keep, rules, lengths.head));
+        let room = safe_room(layout.room);
+        let ways = lengths.rules.and_then(|r| r.room).filter(|_| limits.is_none()).zip(active_lr(layout));
+        let ways = ways.map(|(r, lr)| Usable::new(layout, room, r, lr, (false, false)));
+        let bare = Self { rules: lengths.rules, limits, ways, ..Self::default() };
+        if !keep.lr && !keep.head {
+            return bare;
+        }
+        let lr = active_lr(layout);
+        Self {
+            lengths,
+            lr,
+            pair_moves: lr.is_some() && groups.front_lr == lr,
+            centre: groups.solo_mains.iter().copied().find(|&i| layout.speakers[i].role == Role::Center),
+            axis: layout.mirror_axis(),
+            ..bare
+        }
+    }
+
+    /// The rules for how far apart Left, Right and the seat stand.
+    pub(super) fn limits(&self) -> Option<&SpacingLimits> {
+        self.limits.as_ref()
+    }
+
+    /// [`candidate_valid`] for a `cand` whose subwoofers were moved: they are not in the way from a
+    /// door to the seat.
+    pub(super) fn allows_subs(&self, cand: &Layout, room: RoomDims, what: OptimizeWhat) -> bool {
+        candidate_valid(cand, room, what) && self.clear_of_subs(cand)
+    }
+
+    pub(super) fn clear_of_subs(&self, cand: &Layout) -> bool {
+        let usable = self.limits.as_ref().and_then(|l| l.usable.as_ref()).or(self.ways.as_ref());
+        usable.is_none_or(|u| u.clear_of_subs(cand))
+    }
+
+    /// The same for refining `seed`: subwoofers that are clear of the ways there stay so.
+    fn refining(&self, seed: &Layout) -> Self {
+        Self { subs_clear: self.clear_of_subs(seed), ..self.clone() }
+    }
+
+    /// What is left to keep to when only the subwoofers move.
+    pub(super) fn for_subs(&self) -> KeptLengths {
+        KeptLengths { rules: self.rules, ..KeptLengths::default() }
+    }
+
+    /// [`candidate_valid`], and `cand` keeps to the rules for how far apart things stand.
+    pub(super) fn allows(&self, cand: &Layout, room: RoomDims, what: OptimizeWhat) -> bool {
+        candidate_valid(cand, room, what)
+            && self.limits.as_ref().is_none_or(|l| l.allow(cand, room))
+            && (!self.subs_clear || self.clear_of_subs(cand))
+    }
+
+    /// Whether the layout the search starts from may stay as its result: with lengths kept, only
+    /// if it is a valid candidate (putting back the kept lengths may have put a cabinet back
+    /// through a wall); otherwise as before, if nothing it may move stands on furniture. Either way
+    /// it has to have the kept lengths and keep to the rules for how far apart things stand.
+    pub(super) fn start_counts(&self, layout: &Layout, room: RoomDims, what: OptimizeWhat) -> bool {
+        movable_clear_of_objects(layout, room, what)
+            && self.lengths.hold_in(layout)
+            && ((self.lr.is_none() && self.limits.is_none()) || candidate_valid(layout, room, what))
+            && self.limits.as_ref().is_none_or(|l| l.allow(layout, room))
+    }
+
+    /// Whether the search must not move speaker `idx` on its own (a centre speaker kept at its
+    /// distance to the seat moves only through [`Self::apply`]).
+    pub(super) fn holds(&self, idx: usize) -> bool {
+        self.lengths.centre.is_some() && self.centre == Some(idx)
+    }
+
+    /// Reshape `cand` so the kept lengths hold: Left and Right, if the search moves them, go
+    /// to the kept spacing and distance in front of the seat; otherwise the seat goes to the
+    /// kept distance behind them, on the line square to them through their middle. A centre
+    /// speaker kept at its distance follows. False if the lengths cannot be kept.
+    pub(super) fn apply(&self, cand: &mut Layout, what: OptimizeWhat) -> bool {
+        let Some((li, ri)) = self.lr else { return true };
+        let (l, r, seat) = (cand.speakers[li].pos, cand.speakers[ri].pos, cand.seat);
+        let a = self.axis;
+        let mid = (0.5 * (l.x + r.x), 0.5 * (l.y + r.y));
+        let half = self.lengths.spacing.map_or(0.5 * (l.x - r.x).hypot(l.y - r.y), |s| 0.5 * s);
+        let ahead = match self.lengths.head {
+            Some(d) => {
+                let f2 = floor_dist_sq(d, l.z - seat.z, r.z - seat.z) - half * half;
+                if f2 <= 0.0 {
+                    return false;
+                }
+                f2.sqrt()
+            }
+            None => (mid.0 - seat.x) * a.0 + (mid.1 - seat.y) * a.1,
+        };
+        // The way the listener faces Left and Right.
+        let facing = if self.pair_moves && what.mains {
+            let lv = left_of(a);
+            let c = (seat.x + ahead * a.0, seat.y + ahead * a.1);
+            cand.speakers[li].pos.x = c.0 + half * lv.0;
+            cand.speakers[li].pos.y = c.1 + half * lv.1;
+            cand.speakers[ri].pos.x = c.0 - half * lv.0;
+            cand.speakers[ri].pos.y = c.1 - half * lv.1;
+            a
+        } else if what.seat && self.lengths.head.is_some() {
+            // Square to the pair (which may stand staggered), towards the way the listener faces.
+            let (ux, uy) = (l.x - r.x, l.y - r.y);
+            let len = ux.hypot(uy);
+            let mut n = if len > 1e-9 { (-uy / len, ux / len) } else { a };
+            if n.0 * a.0 + n.1 * a.1 < 0.0 {
+                n = (-n.0, -n.1);
+            }
+            cand.seat.x = mid.0 - ahead * n.0;
+            cand.seat.y = mid.1 - ahead * n.1;
+            n
+        } else {
+            return true;
+        };
+        if let (Some(ci), Some(d), true) = (self.centre, self.lengths.centre, what.mains) {
+            let seat = cand.seat;
+            let f2 = d * d - (cand.speakers[ci].pos.z - seat.z).powi(2);
+            if f2 <= 0.0 {
+                return false;
+            }
+            cand.speakers[ci].pos.x = seat.x + f2.sqrt() * facing.0;
+            cand.speakers[ci].pos.y = seat.y + f2.sqrt() * facing.1;
+        }
+        true
+    }
+}
+
 /// Clearance kept between a blocking object and each listening point, m (the chair or sofa).
 pub(super) const OBJECT_SEAT_GAP_M: f64 = 0.3;
 /// Clearance kept between a blocking object and a speaker's reference point / cabinet, m.
@@ -134,12 +384,7 @@ pub(super) fn movable_clear_of_objects(layout: &Layout, room: RoomDims, what: Op
 /// or too close to a bed, desk, cabinet or door. [`optimize`] moves it off even if that costs
 /// points.
 pub fn blocked_by_objects(layout: &Layout) -> bool {
-    chosen_blocked_by_objects(layout, OptimizeWhat { seat: true, mains: true, subs: true })
-}
-
-/// [`blocked_by_objects`] for what is chosen in `what` only.
-pub fn chosen_blocked_by_objects(layout: &Layout, what: OptimizeWhat) -> bool {
-    let what = OptimizeWhat { seat: what.seat && !layout.seat_pinned, ..what };
+    let what = OptimizeWhat { seat: !layout.seat_pinned, mains: true, subs: true };
     !movable_clear_of_objects(layout, safe_room(layout.room), what)
 }
 
@@ -246,6 +491,7 @@ fn refine_seat_step(
     step: f64,
     room: RoomDims,
     eval_cand: &impl Fn(&Layout) -> f64,
+    kept: &KeptTriangle,
 ) -> bool {
     let mut seat_trials: Vec<(f64, f64)> = vec![(0.0, -step), (0.0, step)];
     if !lock_seat_x {
@@ -274,7 +520,7 @@ fn refine_seat_step(
                 }
             }
         }
-        if candidate_valid(&cand, room, what) {
+        if kept.apply(&mut cand, what) && kept.allows(&cand, room, what) {
             let s = eval_cand(&cand);
             if s > next_score + 1e-9 {
                 next_score = s;
@@ -302,7 +548,7 @@ fn refine_seat_step(
                         }
                     }
                 }
-                if candidate_valid(&cand2, room, what) {
+                if kept.apply(&mut cand2, what) && kept.allows(&cand2, room, what) {
                     let s = eval_cand(&cand2);
                     if s > next_score + 1e-9 {
                         next_score = s;
@@ -330,6 +576,7 @@ fn refine_mains_step(
     step: f64,
     room: RoomDims,
     eval_cand: &impl Fn(&Layout) -> f64,
+    kept: &KeptTriangle,
     cancel: &AtomicBool,
 ) -> Option<bool> {
     let mut improved = false;
@@ -362,7 +609,7 @@ fn refine_mains_step(
             }
             let mut cand = best.clone();
             set_pair(&mut cand, l, r, hd.clamp(0.3, max_hd.max(0.3)), y);
-            if candidate_valid(&cand, room, what) {
+            if kept.apply(&mut cand, what) && kept.allows(&cand, room, what) {
                 let s = eval_cand(&cand);
                 if s > next_score + 1e-9 {
                     next_score = s;
@@ -377,7 +624,7 @@ fn refine_mains_step(
         }
     }
 
-    for &idx in &groups.solo_mains {
+    for &idx in groups.solo_mains.iter().filter(|&&i| !kept.holds(i)) {
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
@@ -423,6 +670,7 @@ fn refine_subs_step(
     step: f64,
     room: RoomDims,
     eval_cand: &impl Fn(&Layout) -> f64,
+    kept: &KeptTriangle,
     cancel: &AtomicBool,
 ) -> Option<bool> {
     let mut improved = false;
@@ -446,7 +694,7 @@ fn refine_subs_step(
             let mut cand = best.clone();
             cand.speakers[idx].pos.x += dx;
             cand.speakers[idx].pos.y += dy;
-            if candidate_valid(&cand, room, what) {
+            if kept.allows_subs(&cand, room, what) {
                 let s = eval_cand(&cand);
                 if s > next_score + 1e-9 {
                     next_score = s;
@@ -463,17 +711,20 @@ fn refine_subs_step(
     Some(improved)
 }
 
-/// Fast coordinate + pattern search refinement around a seed layout.
+/// Fast coordinate + pattern search refinement around a seed layout, keeping `kept`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn refine_local(
     seed: &Layout,
     groups: &SpeakerGroups,
     what: OptimizeWhat,
     lock_seat_x: bool,
+    kept: &KeptTriangle,
     kernel: &RoomKernel,
     grid: &BassGrid,
     cancel: &AtomicBool,
 ) -> Option<(Layout, f64)> {
     let room = kernel.model.room;
+    let kept = &kept.refining(seed);
     let use_sub_align = seed.auto_align_subs && seed.speakers.iter().any(PlannedSpeaker::is_active_sub);
     let eval_cand = |c: &Layout| {
         if use_sub_align {
@@ -483,7 +734,7 @@ pub(super) fn refine_local(
         }
     };
     let mut best = seed.clone();
-    let mut best_score = if movable_clear_of_objects(&best, room, what) { eval_cand(&best) } else { f64::NEG_INFINITY };
+    let mut best_score = if kept.start_counts(&best, room, what) { eval_cand(&best) } else { f64::NEG_INFINITY };
 
     for &step in &[0.40, 0.20, 0.10, 0.05, 0.02] {
         for _pass in 0..3 {
@@ -492,16 +743,34 @@ pub(super) fn refine_local(
             }
             let mut improved = false;
             if what.seat {
-                improved |=
-                    refine_seat_step(&mut best, &mut best_score, groups, what, lock_seat_x, step, room, &eval_cand);
+                improved |= refine_seat_step(
+                    &mut best,
+                    &mut best_score,
+                    groups,
+                    what,
+                    lock_seat_x,
+                    step,
+                    room,
+                    &eval_cand,
+                    kept,
+                );
             }
             if what.mains {
                 improved |=
-                    refine_mains_step(&mut best, &mut best_score, groups, what, step, room, &eval_cand, cancel)?;
+                    refine_mains_step(&mut best, &mut best_score, groups, what, step, room, &eval_cand, kept, cancel)?;
             }
             if what.subs {
-                improved |=
-                    refine_subs_step(&mut best, &mut best_score, &groups.subs, what, step, room, &eval_cand, cancel)?;
+                improved |= refine_subs_step(
+                    &mut best,
+                    &mut best_score,
+                    &groups.subs,
+                    what,
+                    step,
+                    room,
+                    &eval_cand,
+                    kept,
+                    cancel,
+                )?;
             }
             if !improved {
                 break;

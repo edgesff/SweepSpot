@@ -1,8 +1,8 @@
 //! Persistence for the Room planner (`planner.json`).
 
-use super::{default_layout, living_room_dims, MAP_OFF};
+use super::{auto_rules, default_layout, living_room_dims, MAP_OFF};
 use serde::{Deserialize, Serialize};
-use sph_core::planner::{Layout, OptimizeWhat, SET_ASIDE_MAX};
+use sph_core::planner::{Layout, SpacingRules, SET_ASIDE_MAX};
 use sph_core::room::{Bay, Ceiling, Point3, RoomDims};
 use sph_core::score::EqPlan;
 use sph_core::sub_config::clamp_crossover_hz;
@@ -31,37 +31,13 @@ pub struct SavedPlanner {
     pub map_modes_version: u32,
     /// The bay last taken away, which turning the bay on brings back.
     pub last_bay: Option<Bay>,
-    /// What Auto-place moves. Saved only when it is not the usual choice.
-    #[serde(default, skip_serializing_if = "AutoPlaceChoice::is_usual")]
-    pub auto_place: AutoPlaceChoice,
+    /// The settings of Auto-place. Saved only when they are not the usual ones.
+    #[serde(default, skip_serializing_if = "are_usual")]
+    pub auto_rules: SpacingRules,
 }
 
-/// What the Auto-place button moves.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct AutoPlaceChoice {
-    pub speakers: bool,
-    pub subs: bool,
-    pub seat: bool,
-    /// The acoustic panels.
-    pub treatment: bool,
-}
-
-impl Default for AutoPlaceChoice {
-    fn default() -> Self {
-        Self { speakers: true, subs: true, seat: true, treatment: false }
-    }
-}
-
-impl AutoPlaceChoice {
-    fn is_usual(&self) -> bool {
-        *self == Self::default()
-    }
-
-    /// The choice of the seat and speakers as the search takes it.
-    pub(super) fn what(self) -> OptimizeWhat {
-        OptimizeWhat { seat: self.seat, mains: self.speakers, subs: self.subs }
-    }
+fn are_usual(rules: &SpacingRules) -> bool {
+    *rules == SpacingRules::default()
 }
 
 impl Default for SavedPlanner {
@@ -82,7 +58,7 @@ impl Default for SavedPlanner {
             show_intro: true,
             map_modes_version: 1,
             last_bay: None,
-            auto_place: AutoPlaceChoice::default(),
+            auto_rules: SpacingRules::default(),
         }
     }
 }
@@ -221,6 +197,7 @@ impl SavedPlanner {
         }) {
             self.last_bay = None;
         }
+        self.auto_rules = auto_rules::sanitized(self.auto_rules);
         self.layout.crossover_hz = clamp_crossover_hz(self.layout.crossover_hz);
         self.layout.clamp_into_room();
         if self.map_modes_version < 1 && self.map_mode == 3 {

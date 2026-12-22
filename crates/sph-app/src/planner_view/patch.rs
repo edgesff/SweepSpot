@@ -86,7 +86,7 @@ pub(super) struct AnalysisPatch {
     pub(super) sub_panel: sub_controls::SubPanelPatch,
     pub(super) sim_cost: sim_cost::SimCost,
     pub(super) constraints_summary: String,
-    pub(super) auto_place_why: [&'static str; 4],
+    pub(super) auto_place_why: &'static str,
 }
 
 pub(super) struct LegendPatch {
@@ -199,11 +199,7 @@ impl UiPatch {
             sub_controls::apply_sub_panel(&p, a.sub_panel);
             sim_cost::apply_sim_cost(&p, a.sim_cost);
             p.set_constraints_summary(a.constraints_summary.into());
-            let [speakers, subs, seat, treatment] = a.auto_place_why;
-            p.set_auto_speakers_why(speakers.into());
-            p.set_auto_subs_why(subs.into());
-            p.set_auto_seat_why(seat.into());
-            p.set_auto_treatment_why(treatment.into());
+            p.set_auto_place_why(a.auto_place_why.into());
         }
         if let Some(sp) = self.sub_panel {
             sub_controls::apply_sub_panel(&p, sp);

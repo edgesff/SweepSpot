@@ -44,7 +44,7 @@ pub(super) struct SelectionCard {
     /// Labels and hover tips of the four fields.
     pub(super) labels: [String; 4],
     pub(super) tips: [String; 4],
-    /// Seat and speakers: Auto-place can be told to leave it.
+    /// Seat, speakers and acoustic panels: Auto-place can be told to leave it.
     pub(super) pinnable: bool,
     /// Furniture: its height in the current units ("" for the rest).
     pub(super) height: String,

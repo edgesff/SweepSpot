@@ -481,6 +481,8 @@ fn update_distance_locks(ctrl: &Rc<RefCell<Controller>>, lr: bool, head: bool) {
         patch.apply(&ui);
     }
     if changed {
+        // A search that is running keeps to the locks as they were.
+        item_ops::cancel_auto_place(ctrl);
         schedule_save(ctrl);
     }
 }

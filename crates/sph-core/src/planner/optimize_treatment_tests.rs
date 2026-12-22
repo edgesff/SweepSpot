@@ -69,6 +69,120 @@ fn a_second_run_changes_nothing() {
 }
 
 #[test]
+fn a_panel_put_over_a_window_goes_back_and_the_others_stay() {
+    let mut lay = stereo(room());
+    lay.objects = vec![RoomObject::sized(ObjectKind::Window, 1.4, 5.9, 1.7, 0.1)];
+    lay.objects.extend((0..4).map(|i| RoomObject::sized(ObjectKind::Panel10, 1.2 + 0.5 * i as f64, 2.9, 0.1, 0.6)));
+    let placed = place(&lay).layout;
+    assert_eq!(place(&placed).panels_moved, 0);
+    for k in 1..5 {
+        for x in [1.4, 1.9, 2.5] {
+            let mut moved = placed.clone();
+            moved.objects[k] = RoomObject { x, y: 5.9, w: 0.6, d: 0.1, ..placed.objects[k] };
+            let found = place(&moved);
+            assert_eq!(found.panels_moved, 1, "{k} {x}: {:?}", found.layout.objects);
+            let hung = |l: &Layout| {
+                let mut rest = l.clone();
+                rest.objects[k].disabled = true;
+                is_clear(&rest, l.room, &l.objects[k])
+            };
+            assert!(!hung(&moved) && hung(&found.layout), "{k} {x}: {:?}", found.layout.objects[k]);
+            assert_eq!(treated(&found.layout), treated(&placed), "{k} {x}");
+        }
+    }
+}
+
+#[test]
+fn panels_on_a_spot_stay_and_the_others_go_the_short_way() {
+    let mut lay = stereo(room());
+    let at = |x: f64| panel_at_the_back(room(), x);
+    lay.objects = [0.0, 1.0, 2.0, 3.0].map(at).to_vec();
+    // The first one's place is not a spot any more, a new one is at the far end.
+    assert_eq!(share_out(&lay, &[0, 1, 2, 3], &[at(3.9), at(1.0), at(2.0), at(3.0)], &[]), [0, 1, 2, 3]);
+    // Nobody is on a spot: no two of them cross.
+    assert_eq!(share_out(&lay, &[0, 1, 2, 3], &[at(3.2), at(0.2), at(2.2), at(1.2)], &[]), [3, 0, 2, 1]);
+    // With one spot only, the one that has to move takes it, or else the nearest one.
+    assert_eq!(share_out(&lay, &[0, 1, 2, 3], &[at(3.2)], &[1]), [1]);
+    assert_eq!(share_out(&lay, &[0, 1, 2, 3], &[at(3.2)], &[]), [3]);
+}
+
+/// A room with one stretch of open wall, on the left from 2.0 m to 2.7 m.
+fn one_open_stretch() -> Layout {
+    let mut lay = stereo(room());
+    let window = |x: f64, y: f64, w: f64, d: f64| RoomObject::sized(ObjectKind::Window, x, y, w, d);
+    lay.objects = vec![
+        window(0.0, 0.0, 0.1, 2.0),
+        window(0.0, 2.7, 0.1, 3.3),
+        window(4.4, 0.0, 0.1, 6.0),
+        window(0.0, 0.0, 4.5, 0.1),
+        window(0.0, 5.9, 4.5, 0.1),
+    ];
+    lay
+}
+
+#[test]
+fn a_panel_that_cannot_go_anywhere_keeps_the_others_out_of_its_place() {
+    // The second panel sticks out of the open stretch into a cabinet; there is room for one.
+    let mut lay = one_open_stretch();
+    lay.objects.extend([
+        RoomObject::sized(ObjectKind::Panel10, 1.5, 3.5, 0.1, 0.6),
+        RoomObject::sized(ObjectKind::Panel10, 0.05, 2.3, 0.6, 0.1),
+        RoomObject::sized(ObjectKind::Cabinet, 0.6, 2.0, 0.4, 0.7),
+    ]);
+    let found = place(&lay).layout;
+    let (a, b) = (found.objects[5], found.objects[6]);
+    let apart =
+        a.x + a.w <= b.x + 1e-6 || b.x + b.w <= a.x + 1e-6 || a.y + a.d <= b.y + 1e-6 || b.y + b.d <= a.y + 1e-6;
+    assert!(apart, "{a:?}\n{b:?}");
+}
+
+#[test]
+fn only_a_window_or_a_door_makes_a_panel_leave_its_wall() {
+    let lay = stereo(room());
+    let panel = RoomObject { h: 1.2, ..RoomObject::sized(ObjectKind::Panel10, 0.0, 2.0, 0.1, 0.6) };
+    let over = |kind: ObjectKind, y: f64, w: f64| {
+        let mut plan = lay.clone();
+        plan.objects = vec![RoomObject::sized(kind, 0.0, y, w, 1.0)];
+        over_opening(&plan, lay.room, &panel)
+    };
+    assert!(over(ObjectKind::Window, 1.8, 0.1) && over(ObjectKind::Door, 1.8, 1.0));
+    // Beside them it hangs well.
+    assert!(!over(ObjectKind::Window, 2.6, 0.1) && !over(ObjectKind::Door, 1.0, 1.0));
+    // A sofa in front of it covers only its lower part.
+    assert!(!over(ObjectKind::Sofa, 1.8, 0.9));
+    // Standing in the room it hangs on no wall.
+    assert!(over_opening(&lay, lay.room, &RoomObject { x: 1.5, ..panel }));
+}
+
+#[test]
+fn a_panel_whose_place_is_taken_goes_to_one_nearby() {
+    // Two panels on the same place, as after a copy: one stays, the other goes beside it.
+    let mut lay = stereo(room());
+    let window = |x: f64, y: f64, w: f64, d: f64| RoomObject::sized(ObjectKind::Window, x, y, w, d);
+    lay.objects = vec![window(0.0, 0.0, 0.1, 6.0), window(4.4, 0.0, 0.1, 6.0), window(0.0, 0.0, 4.5, 0.1)];
+    lay.objects.push(panel_at_the_back(lay.room, 3.2));
+    lay = place(&lay).layout;
+    lay.objects.push(lay.objects[3]);
+    let found = place(&lay);
+    assert_eq!(found.panels_moved, 1);
+    let score = |l: &Layout| quick_score(l, l.room);
+    let (a, b) = (found.layout.objects[3], found.layout.objects[4]);
+    let (stays, goes) = if same_place(&a, &lay.objects[3]) { (a, 4) } else { (b, 3) };
+    assert!(same_place(&stays, &lay.objects[3]));
+    // No spot that is nearer is as good.
+    let mut rest = found.layout.clone();
+    rest.objects[goes].disabled = true;
+    let went = found.layout.objects[goes];
+    let best =
+        spare_spots(&rest, lay.room, &went).into_iter().map(|o| score(&with(&rest, goes, o))).fold(0.0, f64::max);
+    for o in spare_spots(&rest, lay.room, &RoomObject { disabled: false, ..went }) {
+        if centres_apart(&o, &stays) < centres_apart(&went, &stays) - 1e-6 {
+            assert!(score(&with(&rest, goes, o)) < best - MIN_POINTS + 1e-6, "{o:?} {went:?}");
+        }
+    }
+}
+
+#[test]
 fn pinned_and_disabled_panels_and_traps_stay() {
     let mut lay = stereo(room());
     let pinned = RoomObject { pinned: true, ..panel_at_the_back(lay.room, 0.5) };
@@ -273,6 +387,10 @@ fn the_reflections_are_those_of_the_simulation() {
     let simulated = crate::acoustics::simulate(&lay, &opts, &AtomicBool::new(false)).unwrap();
     let expected: Vec<EarlyReflection> = simulated.speakers.into_iter().flat_map(|s| s.reflections).collect();
     assert_eq!(first_reflections_at(&lay, &[lay.seat])[0], expected);
+    // A disabled speaker does not play, so it has no reflections to treat.
+    lay.speakers[0].disabled = true;
+    let left = first_reflections_at(&lay, &[lay.seat]).remove(0);
+    assert!(!left.is_empty() && left.iter().all(|r| r.speaker != 0));
 }
 
 #[test]
@@ -349,8 +467,8 @@ fn a_pinned_seat_beside_furniture_does_not_keep_the_speakers_on_theirs() {
         panel_at_the_back(lay.room, 0.3),
     ];
     let what = OptimizeWhat { seat: true, mains: true, subs: true };
-    assert!(chosen_blocked_by_objects(&lay, what));
+    assert!(blocked_by_objects(&lay));
     let found = auto_place(&lay, what, true, &AtomicBool::new(false)).unwrap().layout;
-    assert!(!chosen_blocked_by_objects(&found, OptimizeWhat { seat: false, ..what }), "{:?}", found.speakers);
+    assert!(!blocked_by_objects(&found), "{:?}", found.speakers);
     assert_eq!(found.seat, lay.seat);
 }

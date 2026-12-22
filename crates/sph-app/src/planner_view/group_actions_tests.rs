@@ -220,7 +220,19 @@ fn toggle_pin_selected_and_selection_flags_agree_across_group() {
     assert!(toggle_pin_selected(&mut c));
     assert!(!c.layout.seat_pinned && !c.layout.speakers[0].pinned && !c.layout.speakers[1].pinned);
 
-    // Objects only: not pinnable, toggle returns false.
+    // An acoustic panel is pinned with the rest, and the sofa is not.
+    let mut lay = c.layout.clone();
+    lay.objects.push(RoomObject::sized(ObjectKind::Panel10, 0.0, 2.0, 0.1, 0.6));
+    let panel = object_item(&lay, lay.objects.len() - 1);
+    let mut c2 = ctrl_with(lay, &[0, sofa, panel]);
+    assert!(toggle_pin_selected(&mut c2));
+    assert!(c2.layout.seat_pinned && c2.layout.objects.iter().all(|o| o.pinned == o.kind.is_wall_panel()));
+    assert!(selection_flags(&c2.layout, &c2.selection, &c2.axis_locks).all_pinned);
+    let mut c2 = ctrl_with(c2.layout, &[panel]);
+    assert!(toggle_pin_selected(&mut c2));
+    assert!(c2.layout.objects.iter().all(|o| !o.pinned));
+
+    // Furniture only: not pinnable, toggle returns false.
     let mut c = ctrl_with(c.layout, &[sofa]);
     assert!(!selection_flags(&c.layout, &c.selection, &c.axis_locks).any_pinnable);
     assert!(!toggle_pin_selected(&mut c));

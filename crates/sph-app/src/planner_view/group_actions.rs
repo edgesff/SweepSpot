@@ -2,7 +2,7 @@
 //! toggle pin together) and selection capability/state flags for menus and toolbars.
 
 use super::distance_locks::{clamp_speaker_z_to_ceiling, clamp_z_to_ceiling, coupled_move_items, DistanceLocks};
-use super::group_tools::{group_offset, shift_items, stays_pinned};
+use super::group_tools::{group_offset, is_pinned, shift_items, stays_pinned};
 use super::item_edits::{apply_center_for_item, apply_rotate_for_item};
 use super::selection::SelectionState;
 use super::{apply_item_move_with_locks, item_count, item_locks, main_frame, object_index, Controller, WALL_MARGIN_M};
@@ -23,15 +23,11 @@ pub(super) struct SelectionFlags {
     pub(super) any_removable: bool,
 }
 
+/// The seat, the speakers and the acoustic panels: what Auto-place can move.
 pub(super) fn is_pinnable(layout: &Layout, idx: usize) -> bool {
-    idx == 0 || idx.checked_sub(1).is_some_and(|s| s < layout.speakers.len())
-}
-
-pub(super) fn is_item_pinned(layout: &Layout, idx: usize) -> bool {
-    if idx == 0 {
-        layout.seat_pinned
-    } else {
-        idx.checked_sub(1).and_then(|s| layout.speakers.get(s)).is_some_and(|sp| sp.pinned)
+    match object_index(layout, idx) {
+        Some(k) => layout.objects[k].kind.is_wall_panel(),
+        None => idx <= layout.speakers.len(),
     }
 }
 
@@ -113,7 +109,7 @@ pub(super) fn selection_flags(
         all_locked_x: ids.iter().all(|&i| item_locks(axis_locks, i).0),
         all_locked_y: ids.iter().all(|&i| item_locks(axis_locks, i).1),
         any_pinnable: !pinnable.is_empty(),
-        all_pinned: !pinnable.is_empty() && pinnable.iter().all(|&i| is_item_pinned(layout, i)),
+        all_pinned: !pinnable.is_empty() && pinnable.iter().all(|&i| is_pinned(layout, i)),
         any_disableable: !disableable.is_empty(),
         all_disabled: !disableable.is_empty() && disableable.iter().all(|&i| is_item_disabled(layout, i)),
         any_removable: ids.iter().any(|&i| i >= 1),
@@ -298,11 +294,13 @@ pub(super) fn toggle_pin_selected(c: &mut Controller) -> bool {
     if pinnable.is_empty() {
         return false;
     }
-    let next_pin = pinnable.iter().any(|&i| !is_item_pinned(&c.layout, i));
+    let next_pin = pinnable.iter().any(|&i| !is_pinned(&c.layout, i));
     let before = c.layout.clone();
     for idx in pinnable {
         if idx == 0 {
             c.layout.seat_pinned = next_pin;
+        } else if let Some(k) = object_index(&c.layout, idx) {
+            c.layout.objects[k].pinned = next_pin;
         } else {
             let sp_idx = idx - 1;
             let partner = c.layout.mirror_of(sp_idx);

@@ -293,6 +293,17 @@ export component AppWindow inherits Window {
     private property <bool> show-theme-menu: false;
     private property <bool> show-units-menu: false;
 
+    // The keyboard goes back to what is open under a menu that closes.
+    function focus-back() {
+        app-focus.focus();
+        if (Planner.auto-rules-open && !root.show-shortcuts-flag && !root.show-about-flag) {
+            Planner.auto-rules-focus += 1;
+        }
+    }
+    // Over the settings of Auto-place, Esc closes these first.
+    changed show-shortcuts-flag => { if (Planner.auto-rules-open) { root.focus-back(); } }
+    changed show-about-flag => { if (Planner.auto-rules-open) { root.focus-back(); } }
+
     app-focus := FocusScope {
         width: parent.width;
         height: parent.height;
@@ -522,7 +533,7 @@ export component AppWindow inherits Window {
         dismiss => {
             Tip.dismiss();
             root.show-units-menu = false;
-            app-focus.focus();
+            root.focus-back();
         }
         selected(idx) => {
             Tip.dismiss();
@@ -532,7 +543,7 @@ export component AppWindow inherits Window {
                 root.imperial = next-imperial;
                 root.units-changed(next-imperial);
             }
-            app-focus.focus();
+            root.focus-back();
         }
     }
 
@@ -569,7 +580,7 @@ export component AppWindow inherits Window {
         dismiss => {
             Tip.dismiss();
             root.show-theme-menu = false;
-            app-focus.focus();
+            root.focus-back();
         }
         selected(idx) => {
             Tip.dismiss();
@@ -578,7 +589,7 @@ export component AppWindow inherits Window {
                 root.theme-mode = idx;
                 root.theme-changed(idx);
             }
-            app-focus.focus();
+            root.focus-back();
         }
     }
 
@@ -592,11 +603,11 @@ export component AppWindow inherits Window {
         query-changed(q) => { root.command-query-changed(q); }
         run-command(id) => {
             root.run-command(id);
-            app-focus.focus();
+            root.focus-back();
         }
         close => {
             root.show-command-palette = false;
-            app-focus.focus();
+            root.focus-back();
         }
     }
 

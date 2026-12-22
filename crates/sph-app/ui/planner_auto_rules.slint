@@ -1,0 +1,239 @@
+// What Auto-place keeps to: the settings pop-up beside its button.
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme, GhostButton, PrimaryButton, Card } from "widgets.slint";
+import { Planner } from "planner_api.slint";
+import { PropField } from "planner_item_card_parts.slint";
+
+// One of the numbers: its place in `Planner.auto-rules`, in percent or a length.
+component RuleField inherits PropField {
+    in property <int> index;
+    in property <bool> percent: false;
+    // Off where more than 100 % is allowed: stepping stops there.
+    in property <bool> steps: true;
+
+    preferred-width: 0px;
+    unit: self.percent ? "%" : Planner.length-unit;
+    scrubbable: self.steps;
+    value: Planner.auto-rules[self.index];
+    commit => { Planner.auto-rule-entered(self.index, self.text); }
+}
+
+component RuleGroup inherits VerticalLayout {
+    in property <string> title;
+    in property <string> note;
+
+    spacing: 5px;
+    horizontal-stretch: 1;
+    alignment: start;
+
+    VerticalLayout {
+        spacing: 1px;
+        Text {
+            text: root.title;
+            font-size: 12px;
+            font-weight: 700;
+            color: Theme.text;
+        }
+        Text {
+            text: root.note;
+            font-size: 10.5px;
+            color: Theme.muted;
+            wrap: word-wrap;
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        @children
+    }
+}
+
+export component AutoRulesPopup inherits Rectangle {
+    callback close();
+
+    background: Theme.window.with-alpha(Theme.dark ? 0.62 : 0.45);
+
+    init => { keys.focus(); }
+
+    property <int> focus-asked: Planner.auto-rules-focus;
+    changed focus-asked => { keys.focus(); }
+
+    property <bool> resetting;
+
+    // Close, or reset, after a moment: a value still being typed is taken first, when its field
+    // loses the focus. One that is not accepted keeps the pop-up open.
+    function finish(reset: bool) {
+        Planner.auto-rules-note = "";
+        self.resetting = reset;
+        keys.focus();
+        close-timer.running = true;
+    }
+
+    close-timer := Timer {
+        interval: 40ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if (root.resetting) {
+                Planner.auto-rules-reset();
+            } else if (Planner.auto-rules-note == "") {
+                root.close();
+            }
+        }
+    }
+
+    TouchArea {
+        clicked => { root.finish(false); }
+        scroll-event(ev) => { return accept; }
+    }
+
+    // Tab past the last button goes on at the first field, and back.
+    first := FocusScope {
+        width: 1px;
+        height: 1px;
+        changed has-focus => { if (self.has-focus) { done-button.focus(); } }
+    }
+
+    Card {
+        width: Math.min(600px, parent.width - 48px);
+        height: Math.min(head.preferred-height + body.preferred-height + foot.preferred-height + 60px, parent.height - 32px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        drop-shadow-blur: 28px;
+        drop-shadow-offset-y: 10px;
+        drop-shadow-color: Theme.dark ? #00000080 : #0f172a2e;
+
+        // Absorb clicks on card interior; a click there also ends the edit of a field.
+        TouchArea {
+            clicked => { keys.focus(); }
+            scroll-event(ev) => { return accept; }
+        }
+
+        keys := FocusScope {
+            width: 0px;
+            height: 0px;
+            focus-on-tab-navigation: false;
+            key-pressed(ev) => {
+                if (ev.text == Key.Escape || ev.text == Key.Return) {
+                    root.close();
+                    return accept;
+                }
+                return reject;
+            }
+        }
+
+        VerticalLayout {
+            padding: 18px;
+            spacing: 12px;
+
+            head := VerticalLayout {
+                spacing: 2px;
+                Text {
+                    text: "Auto-place settings";
+                    font-size: 16px;
+                    font-weight: 750;
+                    color: Theme.text;
+                }
+                Text {
+                    text: "Auto-place looks for the best sound among the layouts that keep to these. Pinned items and locked distances go first.";
+                    font-size: 10.5px;
+                    color: Theme.muted;
+                    wrap: word-wrap;
+                }
+            }
+
+            sv := ScrollView {
+                vertical-stretch: 1;
+                content-width: self.visible-width;
+                content-height: body.preferred-height;
+
+                body := VerticalLayout {
+                    width: sv.visible-width;
+                    spacing: 14px;
+                    padding-right: 4px;
+
+                    HorizontalLayout {
+                        spacing: 22px;
+                        RuleGroup {
+                            width: (parent.width - parent.spacing) / 2;
+                            title: "How wide the speakers stand";
+                            note: "Left and Right, of the widest that fits in the room.";
+                            first-field := RuleField { index: 0; percent: true; label: "AT LEAST"; tip: "100 sets them as wide as the other settings allow; less leaves room to look for smoother bass"; done => { keys.focus(); } }
+                            RuleField { index: 1; label: "NEVER MORE THAN"; tip: "The furthest apart they may stand, in any room"; done => { keys.focus(); } }
+                        }
+                        RuleGroup {
+                            width: (parent.width - parent.spacing) / 2;
+                            title: "The seat in front of them";
+                            note: "How far apart they are, of the distance to the seat.";
+                            RuleField { index: 2; percent: true; label: "AT LEAST"; tip: "100 is a triangle with equal sides; less sets the seat further back"; steps: false; done => { keys.focus(); } }
+                            RuleField { index: 3; percent: true; label: "AT MOST"; tip: "100 is a triangle with equal sides; more sets the seat closer"; steps: false; done => { keys.focus(); } }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 22px;
+                        RuleGroup {
+                            width: (parent.width - parent.spacing) / 2;
+                            title: "Clear of the side walls";
+                            note: "Each speaker keeps this share of the room's width free.";
+                            RuleField { index: 4; percent: true; label: "OF THE WIDTH"; tip: "The gap beside each speaker, of the room's width where they stand"; done => { keys.focus(); } }
+                            RuleField { index: 5; label: "NEVER MORE THAN"; tip: "In a wide room this much is enough"; done => { keys.focus(); } }
+                        }
+                        RuleGroup {
+                            width: (parent.width - parent.spacing) / 2;
+                            title: "At the front, in the middle";
+                            note: "Of the room's depth from the wall they stand at.";
+                            RuleField { index: 6; percent: true; label: "WITHIN"; tip: "33 is the front third of the room"; done => { keys.focus(); } }
+                            RuleField { index: 7; label: "GAPS DIFFER BY"; tip: "The most that the gaps on the left and right may differ, and those to the wall they stand at"; done => { keys.focus(); } }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 22px;
+                        RuleGroup {
+                            width: (parent.width - parent.spacing) / 2;
+                            title: "A place to sit";
+                            note: "On a sofa, or clear of it and of the walls.";
+                            RuleField { index: 8; label: "FROM A SOFA"; tip: "From the listener's head to the edge of a sofa they do not sit on"; done => { keys.focus(); } }
+                            RuleField { index: 9; label: "FROM ANY WALL"; tip: "From the listener's head to the nearest wall"; done => { keys.focus(); } }
+                        }
+                        RuleGroup {
+                            width: (parent.width - parent.spacing) / 2;
+                            title: "A way to walk";
+                            note: "From each door to the seat. 0 turns it off.";
+                            RuleField { index: 10; label: "AS WIDE AS"; tip: "Where the furniture alone leaves less, as wide as it leaves"; done => { keys.focus(); } }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                    }
+                }
+            }
+
+            foot := HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: Planner.auto-rules-note;
+                    font-size: 10.5px;
+                    color: Theme.amber;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    vertical-alignment: center;
+                }
+                GhostButton {
+                    text: "Reset";
+                    tip: "Back to the usual settings";
+                    enabled: Planner.auto-rules-changed;
+                    clicked => { root.finish(true); }
+                }
+                done-button := PrimaryButton {
+                    text: "Done";
+                    clicked => { root.finish(false); }
+                }
+            }
+        }
+    }
+
+    last := FocusScope {
+        width: 1px;
+        height: 1px;
+        changed has-focus => { if (self.has-focus) { first-field.focus-field(); } }
+    }
+}

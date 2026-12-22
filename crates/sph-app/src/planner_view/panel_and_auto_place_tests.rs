@@ -35,42 +35,26 @@ fn acoustic_panels_can_be_pinned_and_other_objects_cannot() {
 }
 
 #[test]
-fn the_choice_for_auto_place_is_remembered_and_the_usual_one_adds_nothing_to_the_file() {
-    let usual = SavedPlanner::default();
-    let text = serde_json::to_string(&usual).unwrap();
-    assert!(!text.contains("auto_place"), "{text}");
-    let back: SavedPlanner = serde_json::from_str(&text).unwrap();
-    assert_eq!(back.auto_place, AutoPlaceChoice { speakers: true, subs: true, seat: true, treatment: false });
-
-    let mut c = test_controller(sample_layout());
-    c.auto_place = AutoPlaceChoice { speakers: false, subs: false, seat: false, treatment: true };
-    let text = serde_json::to_string(&c.saved_state()).unwrap();
-    let back: SavedPlanner = serde_json::from_str(&text).unwrap();
-    assert_eq!(back.auto_place, c.auto_place);
-}
-
-#[test]
-fn auto_place_says_why_a_choice_has_nothing_to_move() {
-    let mut lay = Layout::preset(RoomDims::new(4.5, 6.0, 2.6), LayoutPreset::Stereo);
-    let why = |l: &Layout| auto_place_why(l);
-    assert_eq!(why(&lay), ["", "There is no subwoofer in the plan.", "", "There is no acoustic panel in the plan."]);
-    lay = Layout::preset(lay.room, LayoutPreset::StereoSub);
+fn auto_place_says_why_it_has_nothing_to_move() {
+    let mut lay = Layout::preset(RoomDims::new(4.5, 6.0, 2.6), LayoutPreset::StereoSub);
     lay.objects = vec![RoomObject::sized(ObjectKind::Panel10, 2.0, 3.0, 0.1, 0.6)];
-    assert_eq!(why(&lay), [""; 4]);
+    assert_eq!(auto_place_why(&lay), "");
     lay.seat_pinned = true;
-    lay.objects[0].pinned = true;
     for s in &mut lay.speakers {
         s.pinned = true;
     }
-    assert_eq!(
-        why(&lay),
-        [
-            "Every main speaker is pinned or disabled.",
-            "Every subwoofer is pinned or disabled.",
-            "The seat is pinned.",
-            "Every acoustic panel is pinned or disabled.",
-        ]
-    );
+    // A panel that is not pinned is still something to move.
+    assert_eq!(auto_place_why(&lay), "");
+    lay.objects[0].pinned = true;
+    assert_eq!(auto_place_why(&lay), NOTHING_TO_PLACE);
+    // With every main speaker off, the panel cannot be placed.
+    lay.objects[0].pinned = false;
+    for s in &mut lay.speakers {
+        s.disabled = !s.role.is_sub();
+    }
+    assert!(auto_place_why(&lay).contains("needs a main speaker"));
+    lay.speakers.clear();
+    assert_eq!(auto_place_why(&lay), "There is no speaker in the plan.");
 }
 
 #[test]
@@ -92,6 +76,53 @@ fn a_move_that_is_interrupted_is_finished_and_can_be_undone() {
     assert!(c.stop_move_animation());
     assert_eq!(c.layout, target);
     assert_eq!(c.undo.undo(target), Some(start));
+}
+
+#[test]
+fn an_edit_during_a_move_works_on_where_things_are_going() {
+    let start = sample_layout();
+    let mut target = start.clone();
+    target.seat.y += 0.5;
+    let mut c = test_controller(start.clone());
+    c.layout = lerp_layout(&start, &target, 0.5);
+    c.move_anim = Some(MoveAnimation {
+        start: start.clone(),
+        target: target.clone(),
+        started_at: Instant::now(),
+        duration: Duration::from_millis(700),
+        last_analyze: Instant::now(),
+        banner_on_finish: None,
+    });
+    let ctrl = Rc::new(RefCell::new(c));
+    // Deleting the Right speaker while the seat is still on its way.
+    let right = 1 + ctrl.borrow().layout.speakers.iter().position(|s| s.role == Role::Right).unwrap();
+    selection_actions::remove_items_in_order(&ctrl, vec![right]);
+    let c = ctrl.borrow();
+    assert!(c.move_anim.is_none());
+    assert_eq!(c.layout.seat, target.seat);
+    assert!(c.layout.speakers.iter().all(|s| s.role != Role::Right));
+}
+
+#[test]
+fn a_move_that_an_edit_ends_still_says_what_it_did() {
+    let start = sample_layout();
+    let mut target = start.clone();
+    target.seat.y += 0.5;
+    let mut c = test_controller(start.clone());
+    c.move_anim = Some(MoveAnimation {
+        start,
+        target: target.clone(),
+        started_at: Instant::now(),
+        duration: Duration::from_millis(700),
+        last_analyze: Instant::now(),
+        banner_on_finish: Some(PlannerTip { kind: 1, text: "Moved.".into(), detail: "".into(), lab_id: -1 }),
+    });
+    let ctrl = Rc::new(RefCell::new(c));
+    // An edit that changes nothing ends it too, with the layout to be saved.
+    commit_edit(&ctrl, None, |_| false);
+    let c = ctrl.borrow();
+    assert!(c.move_anim.is_none() && c.layout == target);
+    assert_eq!(c.banner_tip.as_ref().map(|t| t.text.as_str()), Some("Moved."));
 }
 
 #[test]
