@@ -48,20 +48,6 @@ pub(super) fn object_item(layout: &Layout, k: usize) -> usize {
     1 + layout.speakers.len() + k
 }
 
-/// Short label for the room-items list, plan view, and 3D view: "Main L", "Main R", "Sub 1", "Sub 2", …
-pub(super) fn speaker_label(speakers: &[PlannedSpeaker], index: usize) -> String {
-    let Some(sp) = speakers.get(index) else { return String::new() };
-    match sp.role {
-        Role::Left => "Main L".to_string(),
-        Role::Right => "Main R".to_string(),
-        Role::Sub => {
-            let ord = speakers[..index].iter().filter(|s| s.role.is_sub()).count() + 1;
-            format!("Sub {ord}")
-        }
-        other => other.short().to_string(),
-    }
-}
-
 /// Move item `item_idx` (0 = seat, >= 1 = speaker) to `(x, y)` and mirror its partner when
 /// enabled (about the mirror axis as it was before the move: through the seat along the way it
 /// faces, so a pair dragged behind or level with the seat stays symmetric).
@@ -175,11 +161,20 @@ pub(super) fn map_caption(kind: Option<MapKind>, layout: &Layout) -> String {
         None => String::new(),
         Some(MapKind::Seat) => "Where you would sit best".to_string(),
         Some(MapKind::Speaker { index, mirror }) => {
-            let name = speaker_name(&layout.speakers, index);
-            let subject = if name.starts_with("Subwoofer ") { name } else { format!("the {name}") };
+            let name = layout.speaker_display_name(index);
+            let subject = if layout.speaker_custom_name(index).is_some() || name.starts_with("Subwoofer ") {
+                name
+            } else {
+                format!("the {name}")
+            };
             let partner = mirror.then(|| layout.mirror_of(index)).flatten();
             match partner.and_then(|p| layout.speakers.get(p)) {
-                Some(other) => format!("Where {subject} sounds best ({} follows, mirrored)", other.role.name()),
+                Some(_) => {
+                    format!(
+                        "Where {subject} sounds best ({} follows, mirrored)",
+                        layout.speaker_display_name(partner.unwrap())
+                    )
+                }
                 None => format!("Where {subject} sounds best"),
             }
         }
@@ -234,7 +229,7 @@ pub(super) fn build_items_with_locks(
     items.push(PlannerItem {
         kind: 0,
         label: SharedString::default(),
-        name: if layout.seat_style.is_head() { "Head position" } else { "Listening seat" }.into(),
+        name: layout.seat_display_name().into(),
         color: seat_color(),
         x: layout.seat.x as f32,
         y: layout.seat.y as f32,
@@ -258,8 +253,8 @@ pub(super) fn build_items_with_locks(
         let dir = layout.speaker_dir_xy(i);
         items.push(PlannerItem {
             kind: if sp.role.is_sub() { 2 } else { 1 },
-            label: speaker_label(&layout.speakers, i).into(),
-            name: speaker_name(&layout.speakers, i).into(),
+            label: layout.speaker_short_label(i).into(),
+            name: layout.speaker_display_name(i).into(),
             color: speaker_color(&layout.speakers, i),
             x: sp.pos.x as f32,
             y: sp.pos.y as f32,
@@ -268,7 +263,7 @@ pub(super) fn build_items_with_locks(
             mirrored: layout.mirror_of(i).is_some(),
             pinned: sp.pinned,
             depth: sp.depth() as f32,
-            width: 0.0,
+            width: sp.width() as f32,
             disabled: sp.disabled,
             lock_x: lx,
             lock_y: ly,
@@ -290,7 +285,14 @@ pub(super) fn build_items_with_locks(
         } else {
             f32::from(o.facing_steps()) * 90.0
         };
-        let name = if o.disabled { format!("{} (disabled)", o.display_name()) } else { o.display_name() };
+        let name = {
+            let n = layout.object_display_name(k);
+            if o.disabled {
+                format!("{n} (disabled)")
+            } else {
+                n
+            }
+        };
         let (gap_x, gap_y) = plan_gap_offset(layout.room, o);
         // Wall beyond each end of a door's doorway, for its folded leaves; off a wall, no limit.
         let fold = sph_core::openings::wall_beyond_doorway(layout.room, o).unwrap_or((100.0, 100.0));
@@ -309,9 +311,11 @@ pub(super) fn build_items_with_locks(
                 ObjectKind::Panel5 | ObjectKind::Panel10 | ObjectKind::Panel15 => 7,
                 ObjectKind::Window => 8,
                 ObjectKind::Tv => 9,
+                ObjectKind::Opening => 10,
+                ObjectKind::Wall => 11,
                 _ => 3,
             },
-            label: o.short_label().into(),
+            label: layout.object_short_label_in(k, units::imperial()).into(),
             name: name.into(),
             color,
             x: cx as f32,
@@ -324,13 +328,15 @@ pub(super) fn build_items_with_locks(
             width: o.w as f32,
             gap_x: gap_x as f32,
             gap_y: gap_y as f32,
-            ceiling: o.is_ceiling_panel(),
+            ceiling: o.is_overhead(),
+            ceiling_soffit: o.is_ceiling_soffit(),
             disabled: o.disabled,
             open: o.kind == ObjectKind::Door && o.open,
             side_wall: o.kind == ObjectKind::Door && sph_core::openings::leaf_on_side_wall(layout.room, o),
             // Left, right, front, back as 0 to 3 (their order in `Wall`).
             door_wall: match o.kind {
                 ObjectKind::Door => sph_core::openings::door_wall(layout.room, o),
+                ObjectKind::Opening => sph_core::openings::wall_opening_wall(layout.room, o),
                 ObjectKind::Window => sph_core::openings::window_wall(layout.room, o),
                 _ => None,
             }

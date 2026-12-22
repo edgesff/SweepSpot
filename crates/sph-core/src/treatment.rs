@@ -41,6 +41,8 @@ pub enum TreatmentZone {
     Freestanding,
     /// A panel under the ceiling.
     Ceiling,
+    /// A horizontal soffit bass trap along a ceiling–wall corner.
+    CeilingCorner,
 }
 
 /// Octave-band material for a treatment [`ObjectKind`], or `None` for non-treatment objects.
@@ -154,8 +156,8 @@ pub fn panel_bottom_max(height_m: f64, max_h: f64) -> f64 {
     (ceil - height_m.clamp(0.10, ceil)).max(0.0)
 }
 
-/// Highest the bottom edge of the wall panel `o` can be set in `room`, m above the floor
-/// ([`RoomObject::bottom`]).
+/// Highest the bottom edge of the wall panel or vertical soffit trap `o` can be set in `room`, m
+/// above the floor ([`RoomObject::bottom`]).
 pub fn panel_bottom_limit(room: RoomDims, o: &RoomObject) -> f64 {
     let c = o.clamped(room);
     let (x0, y0, x1, y1) = if c.is_wall_panel() {
@@ -168,9 +170,8 @@ pub fn panel_bottom_limit(room: RoomDims, o: &RoomObject) -> f64 {
 }
 
 /// Vertical `[lo_z, hi_z]` bounds of a treatment object inside a room with ceiling `max_h`, m.
-/// A wall panel `height_m` tall starts at `bottom` above the floor ([`RoomObject::bottom`]), or
-/// is centred near ear level when that is `None`; either way it is kept between the floor and
-/// the ceiling. A soffit runs from the floor up.
+/// Wall panels default to ear height when `bottom` is `None`; vertical soffit traps default to
+/// resting on the floor (`0.0`) and honor `bottom` when set.
 pub fn z_bounds(kind: ObjectKind, height_m: f64, bottom: Option<f64>, max_h: f64) -> (f64, f64) {
     let ceil = ceiling_limit(max_h);
     let h = height_m.clamp(0.10, ceil);
@@ -179,18 +180,23 @@ pub fn z_bounds(kind: ObjectKind, height_m: f64, bottom: Option<f64>, max_h: f64
         let lo = bottom.filter(|b| b.is_finite()).unwrap_or(auto).clamp(0.0, (ceil - h).max(0.0));
         (lo, (lo + h).min(ceil))
     } else {
-        (0.0, h)
+        let lo = bottom.filter(|b| b.is_finite()).unwrap_or(0.0).clamp(0.0, (ceil - h).max(0.0));
+        (lo, (lo + h).min(ceil))
     }
 }
 
 /// 3D bounding box `(lo, hi)` of a treatment object in `room`. A ceiling panel lies flat against
-/// the lowest point of the ceiling over it; where it hangs with an air gap is worked out from
-/// this box ([`crate::mounting::mounting`]).
+/// the lowest point of the ceiling over it; a ceiling–wall soffit trap hangs flush below it.
 pub fn treatment_box(room: RoomDims, o: &RoomObject) -> ([f64; 3], [f64; 3]) {
     let c = o.clamped(room);
     let max_h = room.min_ceiling_over_rect(c.x, c.y, c.x + c.w, c.y + c.d);
     if c.is_ceiling_panel() {
         let lo_z = (max_h - c.panel_thickness_m()).max(0.0);
+        return ([c.x, c.y, lo_z], [c.x + c.w, c.y + c.d, max_h]);
+    }
+    if c.is_ceiling_soffit() {
+        let drop = c.height().clamp(0.10, max_h.max(0.10));
+        let lo_z = (max_h - drop).max(0.0);
         return ([c.x, c.y, lo_z], [c.x + c.w, c.y + c.d, max_h]);
     }
     let (lo_z, hi_z) = z_bounds(c.kind, c.height(), c.bottom, max_h);
@@ -298,6 +304,9 @@ pub fn placement_zone(room: RoomDims, o: &RoomObject) -> TreatmentZone {
     if o.is_ceiling_panel() {
         return TreatmentZone::Ceiling;
     }
+    if o.is_ceiling_soffit() {
+        return TreatmentZone::CeilingCorner;
+    }
     let (lo, hi) = treatment_box(room, o);
     let [l, r, f, b] = flush_walls(room, lo, hi);
     let has_x = l || r;
@@ -325,6 +334,9 @@ pub fn lf_alpha(o: &RoomObject, f_hz: f64) -> f64 {
         ObjectKind::Panel5 => (235.0, 2.0, 0.98, 0.05, o.panel_thickness_m().max(0.02)),
         ObjectKind::Panel10 => (128.0, 2.0, 0.99, 0.10, o.panel_thickness_m().max(0.02)),
         ObjectKind::Panel15 => (80.0, 2.0, 0.99, 0.15, o.panel_thickness_m().max(0.02)),
+        ObjectKind::Soffit if o.is_ceiling_soffit() => {
+            (48.0, 1.6, 0.99, 0.42, (o.height().max(0.1) * o.w.min(o.d).max(0.1)).sqrt())
+        }
         ObjectKind::Soffit => (48.0, 1.6, 0.99, 0.42, (o.w.max(0.1) * o.d.max(0.1)).sqrt()),
         _ => return 0.0,
     };
@@ -914,7 +926,10 @@ mod tests {
         let (lo, hi) = treatment_box(RoomDims::new(4.5, 6.0, 2.6), &left_wall_panel(0.0, None));
         assert!((lo[2] - 0.50).abs() < 1e-12 && (hi[2] - 1.70).abs() < 1e-12);
         // A soffit runs from the floor up, whatever its bottom says.
-        assert_eq!(z_bounds(ObjectKind::Soffit, 2.4, Some(0.8), 2.6), (0.0, 2.4));
+        assert_eq!(z_bounds(ObjectKind::Soffit, 2.4, None, 2.6), (0.0, 2.4));
+        assert_eq!(z_bounds(ObjectKind::Soffit, 1.2, Some(0.8), 2.6), (0.8, 2.0));
+        let (lo, hi) = z_bounds(ObjectKind::Soffit, 2.4, Some(0.8), 2.6);
+        assert!((lo - 0.18).abs() < 1e-9 && (hi - 2.58).abs() < 1e-9, "got ({lo}, {hi})");
     }
 
     #[test]

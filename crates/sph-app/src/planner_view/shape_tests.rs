@@ -126,6 +126,7 @@ fn hints_and_cutout_labels_describe_outer_span_and_wing() {
     let ext_hint = shape_hint_for(r, true);
     assert!(ext_hint.contains("Main 580 cm × 700 cm + 240 cm × 310 cm wing at Back-left"), "{ext_hint}");
     assert!(ext_hint.contains("outer span 820 cm × 700 cm"), "{ext_hint}");
+    assert!(ext_hint.contains("Add → Walls & openings → Wall"), "{ext_hint}");
 
     let cut = r.cutout_rect().unwrap();
     assert_eq!(cutout_rect_label(r, cut), "Cutout 240 cm × 390 cm");

@@ -11,7 +11,8 @@ export struct PlannerItem {
     // the seat, the middle of the front baffle for a main speaker, the centre for a subwoofer.
     // 0 seat (listener + mic), 1 main speaker (L, R, C, surrounds, full range), 2 subwoofer,
     // 3 furniture (bed, desk, cabinet, sofa, TV console), 4 rug, 5 door, 6 soffit bass trap,
-    // 7 acoustic wall panel (5/10/15 cm), 8 window, 9 TV. Objects (3..9) are drawn under everything else;
+    // 7 acoustic wall panel (5/10/15 cm), 8 window, 9 TV, 10 wall opening, 11 interior wall.
+    // Objects (3..11) are drawn under everything else;
     // their x, y is their centre. A panel under the ceiling is kind 7 with `ceiling` set.
     kind: int,
     // Short label drawn on the icon: "Main L", "Main R", "C", "Sub 1", "Sub 2", "SL"… (seat: "").
@@ -40,9 +41,11 @@ export struct PlannerItem {
     // is mounted, flush on its wall), m. 0 for the rest.
     gap-x: float,
     gap-y: float,
-    // A 5/10/15 cm panel under the ceiling: width and depth are its face seen from below. It is
-    // drawn above everything else and may lie over other items.
+    // A 5/10/15 cm panel under the ceiling (or ceiling–wall soffit trap): width and depth are its
+    // face seen from below. Drawn above everything else and may lie over other items.
     ceiling: bool,
+    // Horizontal soffit bass trap mounted along a ceiling–wall corner.
+    ceiling-soffit: bool,
     // Objects only: temporarily disabled (greyed out; ignored by Auto-place, maps & acoustics).
     disabled: bool,
     // Doors only: standing open (drawn swung into the room) instead of closed.
@@ -443,6 +446,23 @@ export struct PlannerSelectedCard {
     drapes: int,
     drapes-closed: bool,
     sill-text: string,
+    // Optional user-assigned custom name ("" = using default name).
+    custom-name: string,
+    // Soffit traps (vertical corner or ceiling–wall horizontal).
+    is-soffit: bool,
+    is-ceiling-soffit: bool,
+    // Wall panels and vertical soffit traps: show ABOVE FLOOR mounting height field.
+    has-bottom-height: bool,
+    // Wall opening (doorless archway/pass-through).
+    is-opening: bool,
+    // Speaker external dimensions, baffle-relative acoustic axis offsets, and cabinet bottom height.
+    speaker-height-text: string,
+    speaker-width-text: string,
+    speaker-depth-text: string,
+    axis-x-text: string,
+    axis-y-text: string,
+    woofer-offset-text: string,
+    speaker-bottom-text: string,
 }
 
 export global Planner {
@@ -958,8 +978,14 @@ export global Planner {
     callback rating-max-accepted(string); // rating range max frequency entered ("" / "auto" = Auto)
     callback rating-limits-reset(); // reset rating range back to Auto (leaves Measure sweep range intact)
     callback add-item(int); // 0 main speaker (Rust picks the role: L, R, C, …), 1 subwoofer
-    callback add-object(int); // 0 bed, 1 desk, 2 cabinet, 3 door, 4 rug, 5 sofa, 6 soffit, 7 5cm, 8 10cm, 9 15cm, 10 window, 11 tv console, 12 tv
+    callback add-object(int); // 0 bed, 1 desk, 2 cabinet, 3 door, 4 rug, 5 sofa, 6 soffit, 7 5cm, 8 10cm, 9 15cm, 10 window, 11 tv console, 12 tv, 13 opening, 14 dining table, 15 chair, 16 bookshelf
     callback add-ceiling-panel(); // a 10 cm panel under the ceiling, between the main speakers and the seat
+    callback add-ceiling-soffit(); // a horizontal soffit bass trap along a ceiling–wall corner
+    callback item-name-entered(int, string); // rename seat (0), speaker, or object (empty = default)
+    callback item-soffit-mount-chosen(int, int); // 0 vertical corner, 1 ceiling–wall
+    callback item-speaker-dims-entered(int, string, string, string); // idx, H, W, D
+    callback item-speaker-axis-entered(int, string, string, string); // idx, axis X, axis Y, woofer Y
+    callback item-speaker-bottom-entered(int, string); // idx, mounting height from floor to cabinet bottom
     // The floor object (item index, -1 for none) under the point x, y (metres), within the given
     // distance of its edge: what a click on an already selected ceiling panel reaches.
     callback floor-item-under(float, float, float) -> int;

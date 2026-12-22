@@ -1134,3 +1134,29 @@ fn side_map_key_distinguishes_axis_and_ignores_unused_seat_coordinate() {
     assert!(side_map::same_key_on_axis(&base, &moved_x, MapKind::Seat, SideAxis::Y, SideAxis::Y, 3.0));
     assert!(!side_map::same_key_on_axis(&base, &moved_y, MapKind::Seat, SideAxis::Y, SideAxis::Y, 3.0));
 }
+
+#[test]
+fn interior_wall_renders_with_wall_material_to_full_ceiling_height() {
+    let room = RoomDims::new(6.0, 7.0, 3.1).with_footprint(Footprint::LShape {
+        corner: CutoutCorner::FrontLeft,
+        cut_width: 2.0,
+        cut_length: 3.0,
+    });
+    let mut lay = Layout::preset(room, LayoutPreset::Stereo);
+    lay.objects.push(RoomObject::sized(ObjectKind::Wall, 1.94, 3.1, 0.12, 1.6));
+    let mut m = Mesh::new(room, projection(room, false));
+    m.dark = true;
+    interior::populate(&mut m, &lay, &[]);
+    let wall_id = Some(super::super::object_item(&lay, 0));
+    let max_z = m
+        .vertices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(m.item_ids())
+        .filter(|(tri, id)| **id == wall_id && tri[0][8] == mesh::MAT_WALL)
+        .flat_map(|(tri, _)| tri.iter())
+        .map(|v| v[2])
+        .fold(0.0_f32, f32::max);
+    assert!((max_z - 3.1).abs() < 1e-3, "expected full 3.1 m interior wall height, got {max_z}");
+}

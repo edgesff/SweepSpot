@@ -1,0 +1,109 @@
+// Speaker external dimensions (H × W × D), front-baffle acoustic axis offsets (X, Y, optional
+// tower woofer Y), and mounting height from floor to cabinet bottom (#34).
+
+import { Theme, InfoTip } from "widgets.slint";
+import { Planner, PlannerSelectedCard } from "planner_api.slint";
+import { PropField } from "planner_item_card_parts.slint";
+
+export component SpeakerSpecsSection inherits VerticalLayout {
+    in property <PlannerSelectedCard> card;
+    spacing: 5px;
+    opacity: root.card.disabled ? 0.62 : 1.0;
+
+    HorizontalLayout {
+        spacing: 4px;
+        Text {
+            text: "CABINET & ACOUSTIC AXIS";
+            font-size: Theme.fs-xs;
+            font-weight: 700;
+            letter-spacing: 0.3px;
+            color: Theme.faint;
+            vertical-alignment: center;
+        }
+        Rectangle { horizontal-stretch: 1; }
+        VerticalLayout {
+            alignment: center;
+            InfoTip {
+                text: "External cabinet dimensions (Height × Width × Depth), baffle-relative acoustic axis offset (X: + right / − left from cabinet centre; Y: height from bottom of cabinet), and mounting height from the floor to the cabinet bottom.\n\nType \"auto\" in any optional field to revert to the speaker type's default dimension or offset.";
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 4px;
+        sp-h := PropField {
+            horizontal-stretch: 1;
+            label: "CAB H";
+            tip: "External cabinet height (Enter to apply; type \"auto\" for default)";
+            value: root.card.speaker-height-text;
+            dimmed: root.card.disabled;
+            commit => {
+                Planner.item-speaker-dims-entered(root.card.item-index, sp-h.text, sp-w.text, sp-d.text);
+            }
+        }
+        sp-w := PropField {
+            horizontal-stretch: 1;
+            label: "CAB W";
+            tip: "External cabinet width across the front baffle (Enter to apply; type \"auto\" for default)";
+            value: root.card.speaker-width-text;
+            dimmed: root.card.disabled;
+            commit => {
+                Planner.item-speaker-dims-entered(root.card.item-index, sp-h.text, sp-w.text, sp-d.text);
+            }
+        }
+        sp-d := PropField {
+            horizontal-stretch: 1;
+            label: "CAB D";
+            tip: "External cabinet depth from front baffle to back (Enter to apply)";
+            value: root.card.speaker-depth-text;
+            dimmed: root.card.disabled;
+            commit => {
+                Planner.item-speaker-dims-entered(root.card.item-index, sp-h.text, sp-w.text, sp-d.text);
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 4px;
+        ax-x := PropField {
+            horizontal-stretch: 1;
+            label: "AXIS X";
+            tip: "Horizontal acoustic-axis offset from the centre of the front baffle (+ right, − left looking at the baffle; \"auto\" = 0)";
+            value: root.card.axis-x-text;
+            dimmed: root.card.disabled;
+            commit => {
+                Planner.item-speaker-axis-entered(root.card.item-index, ax-x.text, ax-y.text, root.card.woofer-offset-text);
+            }
+        }
+        ax-y := PropField {
+            horizontal-stretch: 1;
+            label: "AXIS Y";
+            tip: "Acoustic-axis (tweeter / sub driver) height above the bottom of the cabinet (\"auto\" = type default)";
+            value: root.card.axis-y-text;
+            dimmed: root.card.disabled;
+            commit => {
+                Planner.item-speaker-axis-entered(root.card.item-index, ax-x.text, ax-y.text, root.card.woofer-offset-text);
+            }
+        }
+        sp-bot := PropField {
+            horizontal-stretch: 1;
+            label: "CAB BOTTOM";
+            tip: "Mounting height from the floor to the bottom of the cabinet (moves tweeter & woofer together)";
+            value: root.card.speaker-bottom-text;
+            dimmed: root.card.disabled;
+            commit => {
+                Planner.item-speaker-bottom-entered(root.card.item-index, sp-bot.text);
+            }
+        }
+    }
+
+    if root.card.kind-editable && root.card.kind-index == 1: PropField {
+        label: "WOOFER OFFSET (FROM BOTTOM)";
+        tip: "Tower woofer acoustic centre measured above the bottom of the cabinet (\"auto\" = default 40 cm)";
+        value: root.card.woofer-offset-text;
+        dimmed: root.card.disabled;
+        commit => {
+            Planner.item-speaker-axis-entered(root.card.item-index, ax-x.text, ax-y.text, self.text);
+        }
+    }
+}

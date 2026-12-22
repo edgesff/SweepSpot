@@ -159,6 +159,7 @@ impl Scene {
             }
             let (lo_z, hi_z) = match o.kind {
                 ObjectKind::Tv => o.tv_z(room),
+                ObjectKind::Wall => (0.0, o.wall_height(room)),
                 ObjectKind::Desk => {
                     let max_h = room.min_ceiling_over_rect(o.x, o.y, o.x + o.w, o.y + o.d);
                     let h = o.height().min((max_h - 0.05).max(0.05));

@@ -274,24 +274,21 @@ pub(super) fn apply_air_gap_for_item(c: &mut Controller, idx: usize, text: &str)
     true
 }
 
-/// The height of a wall panel's bottom edge above the floor typed in the Properties panel, kept
-/// between the floor and where the panel's top is 2 cm under the ceiling.
+/// The height of a wall panel's or vertical soffit trap's bottom edge above the floor typed in
+/// the Properties panel, kept between the floor and where its top is 2 cm under the ceiling.
 pub(super) fn apply_panel_bottom_for_item(c: &mut Controller, idx: usize, text: &str) -> bool {
     let Some(k) = object_index(&c.layout, idx) else { return false };
     let o = c.layout.objects[k];
-    if !o.is_wall_panel() {
+    if !o.has_bottom_height() {
         return false;
     }
     let room = c.layout.room;
     let cur = panel_z(room, &o).0;
-    // Read against the room's height first, so a bare 50 means 50 cm. A length beyond that is
-    // still a length: it is brought back between the floor and the ceiling below.
     let reach = room.max_height();
     let Some(typed) = parse_len(text, cur, -reach, reach).or_else(|| parse_len(text, cur, -100.0, 100.0)) else {
         return false;
     };
     let bottom = typed.clamp(0.0, sph_core::treatment::panel_bottom_limit(room, &o));
-    // What the field already shows: a panel hung at the usual height stays that way.
     if (bottom - cur).abs() < 1e-9 {
         return false;
     }
@@ -299,12 +296,12 @@ pub(super) fn apply_panel_bottom_for_item(c: &mut Controller, idx: usize, text: 
     true
 }
 
-/// Hang a wall panel so that its centre is at the listening seat's ear height, as near as the
-/// floor and the ceiling allow.
+/// Hang a wall panel or vertical soffit trap so that its centre is at the listening seat's ear
+/// height, as near as the floor and the ceiling allow.
 pub(super) fn apply_panel_centre_on_ear(c: &mut Controller, idx: usize) -> bool {
     let Some(k) = object_index(&c.layout, idx) else { return false };
     let o = c.layout.objects[k];
-    if !o.is_wall_panel() {
+    if !o.has_bottom_height() {
         return false;
     }
     let room = c.layout.room;

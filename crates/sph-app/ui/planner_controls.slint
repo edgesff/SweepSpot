@@ -360,6 +360,12 @@ export component PlannerControls inherits Rectangle {
                             PresetChip { compact: true; horizontal-stretch: 1; preferred-width: 10px; text: "TV console"; tip: "Add a low TV console (" + Planner.object-sizes[11] + "): speakers can sit on top"; clicked => { Planner.add-object(11); } }
                             PresetChip { compact: true; horizontal-stretch: 1; preferred-width: 10px; text: "TV"; tip: "Add a flat-screen TV (" + Planner.object-sizes[12] + "): hard reflective screen at ear height"; clicked => { Planner.add-object(12); } }
                         }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            PresetChip { compact: true; horizontal-stretch: 1; preferred-width: 10px; text: "Dining table"; tip: "Add a dining table (" + Planner.object-sizes[14] + "): open underneath; speakers can sit on top"; clicked => { Planner.add-object(14); } }
+                            PresetChip { compact: true; horizontal-stretch: 1; preferred-width: 10px; text: "Chair"; tip: "Add a chair (" + Planner.object-sizes[15] + "): seat may sit on it; speakers keep off it"; clicked => { Planner.add-object(15); } }
+                            PresetChip { compact: true; horizontal-stretch: 1; preferred-width: 10px; text: "Bookshelf"; tip: "Add a loaded bookshelf (" + Planner.object-sizes[16] + "): scatters mids & treble"; clicked => { Planner.add-object(16); } }
+                        }
 
                         Text {
                             text: "Walls & openings";
@@ -374,9 +380,28 @@ export component PlannerControls inherits Rectangle {
                                 compact: true;
                                 horizontal-stretch: 1;
                                 preferred-width: 10px;
+                                text: "Opening";
+                                tip: "Add a wall opening to another room (" + Planner.object-sizes[13] + ") with no door leaf or swing zone";
+                                clicked => { Planner.add-object(13); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            PresetChip {
+                                compact: true;
+                                horizontal-stretch: 1;
+                                preferred-width: 10px;
                                 text: "Window";
                                 tip: "Add a window (" + Planner.object-sizes[10] + ") in a wall: glass damps bass, drapes absorb mids and treble";
                                 clicked => { Planner.add-object(10); }
+                            }
+                            PresetChip {
+                                compact: true;
+                                horizontal-stretch: 1;
+                                preferred-width: 10px;
+                                text: "Wall";
+                                tip: "Add an interior / partition wall (" + Planner.object-sizes[17] + "): full ceiling height by default (or lower for a half-wall). Blocks sound and reflects early reflections; Rotate 90° to flip orientation.";
+                                clicked => { Planner.add-object(17); }
                             }
                         }
 

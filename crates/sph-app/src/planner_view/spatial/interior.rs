@@ -94,7 +94,7 @@ pub fn shell(m: &mut Mesh, objects: &[RoomObject], dark: bool, side_slice: Optio
                 cuts.push(t);
             }
         }
-        for &(t0, t1, _) in &cutouts {
+        for &(t0, t1, _, _) in &cutouts {
             if t0 > 0.0001 && t0 < 0.9999 {
                 cuts.push(t0);
             }
@@ -111,13 +111,12 @@ pub fn shell(m: &mut Mesh, objects: &[RoomObject], dark: bool, side_slice: Optio
             let end = a.lerp(b, pair[1]);
             let (s, t) = (top(start), top(end));
             let mid = 0.5 * (pair[0] + pair[1]);
-            let cutout = cutouts.iter().copied().find(|&(t0, t1, _)| mid > t0 && mid < t1);
+            let cutout = cutouts.iter().copied().find(|&(t0, t1, _, _)| mid > t0 && mid < t1);
             if facing > 0.001 {
                 let thickness = n * 0.075;
                 let paint = wall * (0.95 + 0.07 * n.y);
-                if let Some((t0, t1, door_h)) = cutout {
-                    // Open door: cut a real hole from z = 0..door_h, keeping only the lintel above
-                    // plus the doorway jamb reveal through the wall thickness.
+                if let Some((t0, t1, door_h, plain)) = cutout {
+                    // Open door or wall opening: cut a real hole from z = 0..door_h.
                     let hs = start + Vec3::Z * door_h.min(s.z);
                     let he = end + Vec3::Z * door_h.min(t.z);
                     if s.z > hs.z + 0.01 || t.z > he.z + 0.01 {
@@ -126,7 +125,18 @@ pub fn shell(m: &mut Mesh, objects: &[RoomObject], dark: bool, side_slice: Optio
                     m.face([s, t, t - thickness, s - thickness], trim, MAT_FLAT);
                     let at_lo = (pair[0] - t0).abs() < 1e-3;
                     let at_hi = (pair[1] - t1).abs() < 1e-3;
-                    openings::doorway_jamb(m, start, end, n, thickness, door_h.min(s.z.min(t.z)), dark, at_lo, at_hi);
+                    openings::doorway_jamb(
+                        m,
+                        start,
+                        end,
+                        n,
+                        thickness,
+                        door_h.min(s.z.min(t.z)),
+                        dark,
+                        at_lo,
+                        at_hi,
+                        plain,
+                    );
                 } else {
                     m.face([start, end, t, s], paint, MAT_WALL);
                     m.face([s, t, t - thickness, s - thickness], trim, MAT_FLAT);

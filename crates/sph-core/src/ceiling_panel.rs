@@ -73,6 +73,57 @@ impl Layout {
         self.ceiling_panel_at(x, y, dir)
     }
 
+    /// A new horizontal soffit bass trap mounted along a ceiling–wall corner, preferring the front
+    /// wall, then back, left, and right walls, clear of existing active ceiling soffits.
+    pub fn new_ceiling_soffit(&self) -> RoomObject {
+        let room = self.room;
+        let (len_pref, depth_pref) = crate::planner::CEILING_SOFFIT_SIZE_M;
+        let existing: Vec<&RoomObject> = self.objects.iter().filter(|o| !o.disabled && o.is_ceiling_soffit()).collect();
+        let order = |s: &crate::room::WallSegment| match s.side {
+            crate::room::SlopeWall::Front => 0,
+            crate::room::SlopeWall::Back => 1,
+            crate::room::SlopeWall::Left => 2,
+            crate::room::SlopeWall::Right => 3,
+        };
+        let mut segs: Vec<crate::room::WallSegment> =
+            room.wall_segments().into_iter().filter(|s| s.is_axis() && !s.bay).collect();
+        segs.sort_by_key(order);
+        let mut candidates = Vec::new();
+        for s in segs {
+            let (a, b) = s.span();
+            let seg_len = b - a;
+            if seg_len < 0.25 {
+                continue;
+            }
+            let span = len_pref.min(seg_len);
+            let depth = depth_pref.min(room.width.min(room.length) * 0.5).max(0.10);
+            for t in [0.5, 0.0, 1.0] {
+                let along = a + 0.5 * span + t * (seg_len - span);
+                let (cx, cy, w, d) = match s.side {
+                    crate::room::SlopeWall::Front => (along, s.coord() + 0.5 * depth, span, depth),
+                    crate::room::SlopeWall::Back => (along, s.coord() - 0.5 * depth, span, depth),
+                    crate::room::SlopeWall::Left => (s.coord() + 0.5 * depth, along, depth, span),
+                    crate::room::SlopeWall::Right => (s.coord() - 0.5 * depth, along, depth, span),
+                };
+                candidates.push(RoomObject::ceiling_soffit(cx, cy, w, d).clamped(room));
+            }
+        }
+        let overlaps = |c: &RoomObject| {
+            existing.iter().any(|e| {
+                let ox = (c.x + c.w).min(e.x + e.w) - c.x.max(e.x);
+                let oy = (c.y + c.d).min(e.y + e.d) - c.y.max(e.y);
+                ox > 0.02 && oy > 0.02
+            })
+        };
+        candidates.iter().copied().find(|c| !overlaps(c)).or_else(|| candidates.into_iter().next()).unwrap_or_else(
+            || {
+                let w = len_pref.min(room.width);
+                let d = depth_pref.min(room.length);
+                RoomObject::ceiling_soffit(0.5 * room.width, 0.5 * d, w, d).clamped(room)
+            },
+        )
+    }
+
     /// The 10 cm ceiling panel that treats the ceiling reflection `r`: centred on its point, its
     /// long side along the line from the speaker to the seat, kept inside the room. Where it
     /// would then lie over another ceiling panel it is moved clear of it, still over the point,

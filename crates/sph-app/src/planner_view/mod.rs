@@ -24,6 +24,8 @@ mod selection;
 mod selection_actions;
 mod sim_cost;
 mod spatial;
+mod speaker_card;
+mod speaker_edits;
 mod storage;
 pub mod sub_controls;
 mod toe_controls;
@@ -47,6 +49,8 @@ mod workers;
 mod distance_tests;
 #[cfg(test)]
 mod group_actions_tests;
+#[cfg(test)]
+mod issues_30_35_tests;
 #[cfg(test)]
 mod shape_tests;
 #[cfg(test)]
@@ -322,6 +326,7 @@ pub(super) fn speaker_color(speakers: &[PlannedSpeaker], index: usize) -> Color 
     role_color(sp.role, sub_ord)
 }
 
+#[cfg(test)]
 pub(super) fn role_long_base(role: Role) -> &'static str {
     match role {
         Role::Left => "Left speaker",
@@ -337,6 +342,7 @@ pub(super) fn role_long_base(role: Role) -> &'static str {
 }
 
 /// Human-readable speaker name ("Left speaker", "Subwoofer", or "Subwoofer 2" when multiple).
+#[cfg(test)]
 pub(super) fn speaker_name(speakers: &[PlannedSpeaker], index: usize) -> String {
     let Some(sp) = speakers.get(index) else { return String::new() };
     let total_same = speakers.iter().filter(|s| s.role == sp.role).count();

@@ -34,11 +34,16 @@ impl GroupName {
                 ObjectKind::Desk => "desks",
                 ObjectKind::Cabinet => "cabinets",
                 ObjectKind::Door => "doors",
+                ObjectKind::Opening => "wall openings",
                 ObjectKind::Rug => "rugs",
                 ObjectKind::Sofa => "sofas",
                 ObjectKind::Soffit => "soffit traps",
                 ObjectKind::TvConsole => "TV consoles",
                 ObjectKind::Tv => "TVs",
+                ObjectKind::DiningTable => "dining tables",
+                ObjectKind::Chair => "chairs",
+                ObjectKind::Bookshelf => "bookshelves",
+                ObjectKind::Wall => "walls",
                 ObjectKind::Window => "windows",
                 ObjectKind::Panel5 | ObjectKind::Panel10 | ObjectKind::Panel15 => "panels",
             },
@@ -102,7 +107,11 @@ impl GroupFields {
         let Some(first) = objects.first().filter(|_| objects.len() >= 2) else { return Self::default() };
         let all_ceiling = objects.iter().all(RoomObject::is_ceiling_panel);
         let all_wall = objects.iter().all(RoomObject::is_wall_panel);
-        let same = objects.iter().all(|o| o.kind == first.kind && o.is_ceiling_panel() == first.is_ceiling_panel());
+        let same = objects.iter().all(|o| {
+            o.kind == first.kind
+                && o.is_ceiling_panel() == first.is_ceiling_panel()
+                && o.is_ceiling_soffit() == first.is_ceiling_soffit()
+        });
         // A wall panel's width is its thickness on a side wall and its length on the front or the
         // back wall: one width for both would make one of them a different panel.
         let same_way = !all_wall || objects.iter().all(|o| (o.w <= o.d) == (first.w <= first.d));
@@ -160,9 +169,16 @@ pub fn shown_height_mounted(room: RoomDims, o: &RoomObject, m: Option<&Mounting>
         crate::openings::window_z(room, o).1
     } else if o.kind == ObjectKind::Door {
         crate::openings::door_top(room, &o.clamped(room))
+    } else if o.kind == ObjectKind::Opening {
+        crate::openings::opening_top(room, &o.clamped(room))
     } else if o.kind == ObjectKind::Tv {
         o.tv_z(room).1
-    } else if o.is_wall_panel() {
+    } else if o.kind == ObjectKind::Wall {
+        o.wall_height(room)
+    } else if o.has_bottom_height() {
+        let (lo, hi) = m.map_or_else(|| mounting(room, o).panel_z(), Mounting::panel_z);
+        hi - lo
+    } else if o.is_ceiling_soffit() {
         let (lo, hi) = m.map_or_else(|| mounting(room, o).panel_z(), Mounting::panel_z);
         hi - lo
     } else {
@@ -199,7 +215,8 @@ pub fn with_height(room: RoomDims, o: &RoomObject, h: f64) -> Option<RoomObject>
     if (next_h - shown_height(room, o)).abs() < 1e-9 {
         return None;
     }
-    Some(RoomObject { h: next_h, ..*o }.with_bottom_under_ceiling(room))
+    let stored = if o.kind == ObjectKind::Wall && (next_h - hi).abs() < 1e-4 { 0.0 } else { next_h };
+    Some(RoomObject { h: stored, ..*o }.with_bottom_under_ceiling(room))
 }
 
 /// Lowest and highest height `o` can be given in `room`, m: the top of a window's glass and of a
@@ -222,9 +239,12 @@ pub fn height_limits(room: RoomDims, o: &RoomObject) -> Option<(f64, f64)> {
     } else {
         base_lo
     };
+    if c.kind == ObjectKind::Wall {
+        return Some((base_lo, ceiling.max(base_lo)));
+    }
     let max_h = if matches!(c.kind, ObjectKind::Window | ObjectKind::Door | ObjectKind::Tv) {
         ceiling - crate::openings::GLASS_CEILING_GAP_M
-    } else if c.is_wall_panel() {
+    } else if c.has_bottom_height() {
         crate::treatment::ceiling_limit(ceiling)
     } else {
         ceiling
@@ -235,7 +255,13 @@ pub fn height_limits(room: RoomDims, o: &RoomObject) -> Option<(f64, f64)> {
 /// Smallest and largest a side of `o` can be along the room's width and along its length, m:
 /// `(min, max width, max depth)`.
 pub fn size_limits(room: RoomDims, o: &RoomObject) -> (f64, f64, f64) {
-    let min = if o.is_wall_panel() || o.kind == ObjectKind::Tv { 0.02 } else { 0.1 };
+    let min = if o.is_wall_panel() || o.kind == ObjectKind::Tv {
+        0.02
+    } else if o.kind == ObjectKind::Wall {
+        0.05
+    } else {
+        0.1
+    };
     (min, room.width, room.length)
 }
 

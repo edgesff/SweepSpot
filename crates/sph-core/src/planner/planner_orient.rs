@@ -51,10 +51,18 @@ impl Wall {
     }
 }
 
+/// Horizontal unit vector pointing toward the viewer's right when facing a speaker whose
+/// front baffle faces `dir`.
+pub const fn baffle_right(dir: Dir) -> Dir {
+    (dir.1, -dir.0)
+}
+
 impl PlannedSpeaker {
-    /// Cabinet width across the front baffle, m (subwoofers are square: `width == depth`).
+    /// Cabinet width across the front baffle, m (uses `cabinet_w_m` when set).
     pub fn width(&self) -> f64 {
-        if self.role.is_sub() {
+        if let Some(w) = self.cabinet_w_m.filter(|v| v.is_finite() && *v > 0.0) {
+            w.clamp(super::SPEAKER_WIDTH_RANGE_M.0, super::SPEAKER_WIDTH_RANGE_M.1)
+        } else if self.role.is_sub() {
             self.depth()
         } else {
             MAIN_WIDTH_M
@@ -62,14 +70,16 @@ impl PlannedSpeaker {
     }
 
     /// The four floor-plan corners of this speaker's cabinet given its unit 2D facing vector `dir`:
-    /// `[front-left, front-right, rear-left, rear-right]`.
+    /// `[front-left, front-right, rear-left, rear-right]`, shifted so `pos` stays on the acoustic axis.
     pub fn cabinet_corners(&self, dir: Dir) -> [(f64, f64); 4] {
-        let side = (-dir.1, dir.0);
-        let (px, py) = (self.pos.x, self.pos.y);
+        let right = baffle_right(dir);
+        let ax = self.axis_x();
+        let (px, py) = (self.pos.x - right.0 * ax, self.pos.y - right.1 * ax);
+        let hw = 0.5 * self.width();
+        let (sx, sy) = (right.0 * hw, right.1 * hw);
         if self.role.is_sub() {
             let h = 0.5 * self.depth();
             let (fx, fy) = (dir.0 * h, dir.1 * h);
-            let (sx, sy) = (side.0 * h, side.1 * h);
             [
                 (px + fx - sx, py + fy - sy),
                 (px + fx + sx, py + fy + sy),
@@ -78,20 +88,14 @@ impl PlannedSpeaker {
             ]
         } else {
             let d = self.depth();
-            let hw = 0.5 * self.width();
             let (bx, by) = (px - dir.0 * d, py - dir.1 * d);
-            let (sx, sy) = (side.0 * hw, side.1 * hw);
             [(px - sx, py - sy), (px + sx, py + sy), (bx - sx, by - sy), (bx + sx, by + sy)]
         }
     }
 
-    /// Height of the cabinet top above `pos.z`, m (half cube height for subs, above tweeter for mains).
+    /// Height of the cabinet top above `pos.z`, m.
     pub fn top_clearance(&self) -> f64 {
-        if self.role.is_sub() {
-            0.5 * self.depth()
-        } else {
-            super::MAIN_ABOVE_TWEETER_M
-        }
+        (self.cabinet_height() - self.below_driver()).max(0.0)
     }
 
     /// Clamped explicit toe angle in degrees, if manual toe is set (mains only).

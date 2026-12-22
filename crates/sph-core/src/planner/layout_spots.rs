@@ -9,8 +9,8 @@ impl Layout {
     /// centre.
     pub fn spot_for_object(&self, kind: ObjectKind) -> (f64, f64) {
         let room = self.room;
-        if kind == ObjectKind::Window {
-            let (cx, cy, ..) = self.window_spot();
+        if matches!(kind, ObjectKind::Window | ObjectKind::Opening) {
+            let (cx, cy, ..) = self.opening_spot(kind);
             return (cx, cy);
         }
         let (w, d) = self.object_size(kind);
@@ -54,10 +54,13 @@ impl Layout {
             // Not where a window is, if another corner is clear of them: a doorway cannot be
             // where the glass is.
             let on_a_window = |&(cx, cy): &(f64, f64)| {
-                self.objects.iter().filter(|o| o.kind == ObjectKind::Window && !o.disabled).any(|o| {
-                    let (ox, oy) = o.centre();
-                    (cx - ox).abs() < 0.5 * (w + o.w) && (cy - oy).abs() < 0.5 * (d + o.d)
-                })
+                self.objects
+                    .iter()
+                    .filter(|o| matches!(o.kind, ObjectKind::Window | ObjectKind::Opening) && !o.disabled)
+                    .any(|o| {
+                        let (ox, oy) = o.centre();
+                        (cx - ox).abs() < 0.5 * (w + o.w) && (cy - oy).abs() < 0.5 * (d + o.d)
+                    })
             };
             if !spots.iter().all(on_a_window) {
                 spots.retain(|p| !on_a_window(p));

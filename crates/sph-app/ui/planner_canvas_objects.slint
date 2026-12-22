@@ -45,19 +45,21 @@ export component PlannerCanvasObjectsLayer inherits Rectangle {
                 property <bool> treatment: self.soffit || self.treat-panel;
                 property <bool> window: it.kind == 8;
                 property <bool> tv: it.kind == 9;
-                // A window runs along its longer side; in a wall, along that wall (front or back
-                // as door-wall 2 or 3).
-                property <bool> window-across: self.window-in-wall ? it.door-wall >= 2 : self.pw >= self.ph;
-                // A window in a wall is drawn in the wall (below), not as a strip in the room.
+                property <bool> wall-opening: it.kind == 10;
+                property <bool> interior-wall: it.kind == 11;
+                // A window or wall opening runs along its longer side; in a wall, along that wall.
+                property <bool> window-across: self.window-in-wall || self.opening-in-wall ? it.door-wall >= 2 : self.pw >= self.ph;
+                // A window or wall opening in a wall is drawn in the wall, not as a strip in the room.
                 property <bool> window-in-wall: self.window && it.door-wall >= 0;
+                property <bool> opening-in-wall: self.wall-opening && it.door-wall >= 0;
                 // Door hinge corner (angle): 0 top-left, 90 top-right, 180 bottom-right, 270 bottom-left.
                 property <bool> hinge-right: it.angle > 45 && it.angle < 225;
                 property <bool> hinge-bottom: it.angle > 135;
                 // Guarantee thin 5/10/15 cm wall panels, windows, and TVs stay visible and easy to grab on the plan.
                 property <length> raw-w: it.width * root.ppm;
                 property <length> raw-h: it.depth * root.ppm;
-                property <length> draw-w: self.treat-panel || self.window || self.tv ? Math.max(8px, self.raw-w) : self.raw-w;
-                property <length> draw-h: self.treat-panel || self.window || self.tv ? Math.max(8px, self.raw-h) : self.raw-h;
+                property <length> draw-w: self.treat-panel || self.window || self.wall-opening || self.tv ? Math.max(8px, self.raw-w) : self.interior-wall ? Math.max(6px, self.raw-w) : self.raw-w;
+                property <length> draw-h: self.treat-panel || self.window || self.wall-opening || self.tv ? Math.max(8px, self.raw-h) : self.interior-wall ? Math.max(6px, self.raw-h) : self.raw-h;
                 // How far the drawn box reaches past the item on each side (a thin window or panel
                 // when zoomed out): the wall line of a window in a wall is this far inside the box.
                 property <length> inset-w: (self.draw-w - self.raw-w) / 2;
@@ -93,9 +95,11 @@ export component PlannerCanvasObjectsLayer inherits Rectangle {
                 width: self.draw-w;
                 height: self.draw-h;
                 opacity: it.disabled ? 0.46 : 1.0;
-                border-radius: self.rug ? 7px : self.treat-panel || self.window || self.tv ? 2.5px : 4px;
+                border-radius: self.rug ? 7px : self.interior-wall ? 1px : self.treat-panel || self.window || self.wall-opening || self.tv ? 2.5px : 4px;
                 background: it.disabled
                     ? Theme.sunken.with-alpha(Theme.dark ? 0.36 : 0.48)
+                    : self.interior-wall
+                        ? Theme.faint.with-alpha(Theme.dark ? 0.36 : 0.42)
                     : self.rug
                         ? Theme.gold.with-alpha(Theme.dark ? 0.16 : 0.20)
                         : self.soffit
@@ -104,20 +108,26 @@ export component PlannerCanvasObjectsLayer inherits Rectangle {
                                 ? Theme.green.with-alpha(Theme.dark ? 0.46 : 0.38)
                                 : self.tv
                                     ? (Theme.dark ? #1e293b : #334155)
+                                : self.wall-opening
+                                    ? (self.opening-in-wall
+                                        ? (obj-touch.has-hover || self.is-selected ? Theme.card.with-alpha(0.35) : transparent)
+                                        : Theme.amber.with-alpha(Theme.dark ? 0.18 : 0.14))
                                 : self.window
                                     ? (self.window-in-wall
                                         ? (obj-touch.has-hover || self.is-selected ? Theme.card.with-alpha(0.35) : transparent)
                                         : Theme.accent.with-alpha(Theme.dark ? 0.22 : 0.16))
                                     : self.door ? (obj-touch.has-hover || self.is-selected ? Theme.card.with-alpha(0.35) : transparent) : Theme.card.with-alpha(0.74);
-                border-width: self.door || self.window-in-wall ? 0px : self.is-selected ? 2px : (it.disabled || self.rug) ? 0px : self.treatment ? 1.4px : 1px;
+                border-width: self.door || self.window-in-wall || self.opening-in-wall ? 0px : self.is-selected ? 2px : (it.disabled || self.rug) ? 0px : self.treatment ? 1.4px : 1px;
                 border-color: self.is-selected
                     ? Theme.accent
                     : obj-touch.has-hover
                         ? Theme.accent.with-alpha(0.75)
                         : self.treatment
                             ? Theme.green.with-alpha(0.85)
+                            : self.wall-opening ? Theme.amber.with-alpha(0.75)
+                            : self.interior-wall ? Theme.muted.with-alpha(Theme.dark ? 0.50 : 0.45)
                             : self.window ? Theme.accent.with-alpha(0.7) : Theme.line-strong;
-                drop-shadow-blur: (it.disabled || self.rug || self.door) ? 0px : 6px;
+                drop-shadow-blur: (it.disabled || self.rug || self.door || self.interior-wall) ? 0px : 6px;
                 drop-shadow-color: Theme.dark ? #00000055 : #0f172a1f;
 
                 // The air gap behind a wall panel: a faint band from the panel back to its wall.
@@ -164,7 +174,7 @@ export component PlannerCanvasObjectsLayer inherits Rectangle {
                 // swing is dashed; open, it stands at 90° with a solid swing and a threshold line
                 // across the opening, in amber (sound gets out). The leaf's two positions are the
                 // swing's ends: along the front/back wall (pw - hx, hy) or the side wall (hx, ph - hy).
-                if (obj.door || obj.window) && it.door-wall >= 0: Rectangle {
+                if (obj.door || obj.window || obj.wall-opening) && it.door-wall >= 0: Rectangle {
                     property <bool> side: it.door-wall <= 1;
                     // From the wall line, not the edge of an enlarged box (inset is 0 for a door).
                     x: it.door-wall == 0 ? obj.inset-w - root.wall-t - 1px : it.door-wall == 1 ? obj.width - obj.inset-w : 0px;
@@ -194,13 +204,13 @@ export component PlannerCanvasObjectsLayer inherits Rectangle {
                         height: parent.side ? parent.height - 5px : 1.2px;
                         background: obj-touch.has-hover || obj.is-selected ? Theme.accent : Theme.accent.with-alpha(0.85);
                     }
-                    // Open: the threshold across the opening, in amber (sound gets out here).
-                    if obj.door && it.open: Rectangle {
+                    // Open door or wall opening: dashed/solid amber threshold across the opening.
+                    if (obj.door && it.open) || (obj.wall-opening && !it.disabled): Rectangle {
                         x: parent.side ? (parent.width - 2px) / 2 : 2.5px;
                         y: parent.side ? 2.5px : (parent.height - 2px) / 2;
                         width: parent.side ? 2px : parent.width - 5px;
                         height: parent.side ? parent.height - 5px : 2px;
-                        background: obj.door-ink;
+                        background: obj.wall-opening ? Theme.amber.with-alpha(0.85) : obj.door-ink;
                     }
                 }
                 if obj.door && !it.double-door && it.open: Path {
@@ -317,8 +327,8 @@ export component PlannerCanvasObjectsLayer inherits Rectangle {
 
                 // Door selected or under the pointer: an outline round the whole door, its
                 // doorway in the wall included (and an open double door's folded leaves).
-                if (obj.door || obj.window-in-wall) && (obj.is-selected || obj-touch.has-hover): Rectangle {
-                    property <bool> side: it.side-wall;
+                if (obj.door || obj.window-in-wall || obj.opening-in-wall) && (obj.is-selected || obj-touch.has-hover): Rectangle {
+                    property <bool> side: obj.door ? it.side-wall : it.door-wall <= 1;
                     property <length> fold-low: it.double-door && it.open ? obj.dd-fold-low * 1px : 0px;
                     property <length> fold-high: it.double-door && it.open ? obj.dd-fold-high * 1px : 0px;
                     property <length> pad: 2px;
@@ -424,7 +434,7 @@ export component PlannerCanvasObjectsLayer inherits Rectangle {
 
                 // Show text label when the box is large enough to read cleanly (always for furniture/soffit,
                 // and for panels/TVs when wide enough).
-                if (!obj.treat-panel && !obj.tv) || (obj.pw >= 26 && obj.ph >= 14): Text {
+                if (!obj.treat-panel && !obj.tv && !obj.wall-opening && !obj.window && !obj.interior-wall) || (obj.pw >= 26 && obj.ph >= 14): Text {
                     text: it.disabled ? (it.label + " (off)") : it.label;
                     font-size: obj.treatment || obj.tv ? 9px : 10px;
                     font-weight: 650;

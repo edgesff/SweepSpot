@@ -53,7 +53,7 @@ export component PlannerCanvasCeilingPanels inherits Rectangle {
                 border-radius: 2.5px;
                 background: it.disabled
                     ? Theme.sunken.with-alpha(0.16)
-                    : Theme.green.with-alpha(cp.is-selected || cp.hovered ? 0.17 : Theme.dark ? 0.13 : 0.10);
+                    : Theme.green.with-alpha(cp.is-selected || cp.hovered ? 0.22 : it.ceiling-soffit ? (Theme.dark ? 0.20 : 0.16) : (Theme.dark ? 0.13 : 0.10));
 
                 Path {
                     viewbox-width: cp.pw;
@@ -61,8 +61,8 @@ export component PlannerCanvasCeilingPanels inherits Rectangle {
                     fit: fill;
                     stroke: cp.is-selected
                         ? Theme.accent
-                        : cp.hovered ? Theme.accent.with-alpha(0.75) : it.disabled ? Theme.muted : Theme.green.with-alpha(0.9);
-                    stroke-width: cp.is-selected ? 2px : 1.4px;
+                        : cp.hovered ? Theme.accent.with-alpha(0.75) : it.disabled ? Theme.muted : Theme.green.with-alpha(it.ceiling-soffit ? 0.95 : 0.9);
+                    stroke-width: cp.is-selected ? 2px : it.ceiling-soffit ? 1.6px : 1.4px;
                     stroke-dash-array: [6px, 4px];
                     MoveTo { x: 1; y: 1; }
                     LineTo { x: cp.pw - 1; y: 1; }
@@ -85,7 +85,9 @@ export component PlannerCanvasCeilingPanels inherits Rectangle {
                             viewbox-height: 7;
                             stroke: cp.is-selected ? Theme.accent : it.disabled ? Theme.faint : Theme.green;
                             stroke-width: 1.3px;
-                            commands: "M 0 0.7 L 12 0.7 M 3.5 0.7 L 3.5 5 M 8.5 0.7 L 8.5 5 M 1.5 5.6 L 10.5 5.6";
+                            commands: it.ceiling-soffit
+                                ? "M 0 0.7 L 12 0.7 L 0 6.5 Z"
+                                : "M 0 0.7 L 12 0.7 M 3.5 0.7 L 3.5 5 M 8.5 0.7 L 8.5 5 M 1.5 5.6 L 10.5 5.6";
                         }
                     }
                     if cp.pw >= 30 && cp.ph >= 26: Text {

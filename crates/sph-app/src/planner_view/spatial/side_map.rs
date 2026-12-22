@@ -444,7 +444,7 @@ fn build_legend(layout: &Layout, kind: MapKind, axis: SideAxis, slice_pos: f64, 
             }
         }
         MapKind::Speaker { index, mirror } => {
-            let name = speaker_name(&layout.speakers, index);
+            let name = layout.speaker_display_name(index);
             let mirrored = mirror && layout.mirror_of(index).is_some();
             let (lo, hi) = match ramp.filter(|r| r.has_data) {
                 Some(r) => (

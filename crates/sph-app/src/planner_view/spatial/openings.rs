@@ -1,6 +1,9 @@
 use super::mesh::{rgb, Block, Mesh, MAT_DRAPE, MAT_FLAT, MAT_GLASS, MAT_METAL, MAT_WALL, MAT_WOOD};
 use glam::{vec2, vec3, Vec2, Vec3};
-use sph_core::openings::{bay_glass_z, door_hinge, door_leaf_box, door_wall, doorway_box, window_box, window_z};
+use sph_core::openings::{
+    bay_glass_z, door_hinge, door_leaf_box, door_wall, doorway_box, wall_opening_box, wall_opening_wall, window_box,
+    window_z,
+};
 use sph_core::planner::{Drapes, ObjectKind, RoomObject, Wall};
 use sph_core::room::{RoomDims, RoomPlane, SlopeWall, WallSegment};
 
@@ -21,9 +24,13 @@ pub(super) fn main_ceiling_planes(room: RoomDims) -> Vec<RoomPlane> {
     planes
 }
 
-/// Parametric spans `(t0, t1, height_m)` along `seg` where an active open door creates a real
-/// through-wall doorway opening.
-pub(super) fn wall_door_cutouts(room: RoomDims, seg: WallSegment, objects: &[RoomObject]) -> Vec<(f32, f32, f32)> {
+/// Parametric spans `(t0, t1, height_m, plain_opening)` along `seg` where an active open door or
+/// doorless wall opening creates a real through-wall cutout.
+pub(super) fn wall_door_cutouts(
+    room: RoomDims,
+    seg: WallSegment,
+    objects: &[RoomObject],
+) -> Vec<(f32, f32, f32, bool)> {
     if !seg.is_axis() {
         return Vec::new();
     }
@@ -42,13 +49,15 @@ pub(super) fn wall_door_cutouts(room: RoomDims, seg: WallSegment, objects: &[Roo
     }
     let mut out = Vec::new();
     for o in objects {
-        if o.disabled || o.kind != ObjectKind::Door || !o.open {
+        if o.disabled {
             continue;
         }
-        if door_wall(room, o) != Some(seg_wall) {
-            continue;
-        }
-        let Some((lo, hi)) = doorway_box(room, o) else { continue };
+        let (plain, bbox) = match o.kind {
+            ObjectKind::Door if o.open && door_wall(room, o) == Some(seg_wall) => (false, doorway_box(room, o)),
+            ObjectKind::Opening if wall_opening_wall(room, o) == Some(seg_wall) => (true, wall_opening_box(room, o)),
+            _ => continue,
+        };
+        let Some((lo, hi)) = bbox else { continue };
         let flush = match seg.side {
             SlopeWall::Left => (lo[0] - seg.coord()).abs() <= DOOR_WALL_TOL_M,
             SlopeWall::Right => (hi[0] - seg.coord()).abs() <= DOOR_WALL_TOL_M,
@@ -70,7 +79,7 @@ pub(super) fn wall_door_cutouts(room: RoomDims, seg: WallSegment, objects: &[Roo
         let t1 = (p1 - a).dot(ab) / len2;
         let (lo_t, hi_t) = (t0.min(t1).clamp(0.0, 1.0), t0.max(t1).clamp(0.0, 1.0));
         if hi_t - lo_t > 1e-4 && hi[2] > 0.2 {
-            out.push((lo_t, hi_t, hi[2] as f32));
+            out.push((lo_t, hi_t, hi[2] as f32, plain));
         }
     }
     out.sort_by(|x, y| x.0.total_cmp(&y.0));
@@ -78,7 +87,8 @@ pub(super) fn wall_door_cutouts(room: RoomDims, seg: WallSegment, objects: &[Roo
 }
 
 /// Draw the wooden doorway jamb reveals (vertical sides through wall thickness, underside lintel,
-/// floor threshold, and slim room-side casing) for an open-door cutout in `seg`.
+/// floor threshold, and slim room-side casing) for an open-door cutout, or a plain drywalled reveal
+/// for a doorless wall opening.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn doorway_jamb(
     m: &mut Mesh,
@@ -90,25 +100,29 @@ pub(super) fn doorway_jamb(
     dark: bool,
     at_lo: bool,
     at_hi: bool,
+    plain: bool,
 ) {
-    let jamb = rgb(if dark { 0x8f7153 } else { 0xb78f68 });
+    let jamb =
+        if plain { rgb(if dark { 0x627084 } else { 0xc8d2de }) } else { rgb(if dark { 0x8f7153 } else { 0xb78f68 }) };
     let trim = rgb(if dark { 0x9b7c5d } else { 0xc7a078 });
+    let mat = if plain { MAT_WALL } else { MAT_WOOD };
     let hs = start + Vec3::Z * door_h;
     let he = end + Vec3::Z * door_h;
     let dir = (end - start).normalize_or_zero();
-    // Underside of doorway header through wall thickness.
-    m.face([hs, he, he - thickness, hs - thickness], jamb * 0.84, MAT_WOOD);
-    // Floor threshold strip across the opening.
-    let thr = Vec3::Z * 0.012;
-    m.face([start + thr, end + thr, end - thickness + thr, start - thickness + thr], jamb * 0.92, MAT_WOOD);
-    // Vertical jamb reveals at the two edges of the opening.
+    m.face([hs, he, he - thickness, hs - thickness], jamb * 0.84, mat);
+    if !plain {
+        let thr = Vec3::Z * 0.012;
+        m.face([start + thr, end + thr, end - thickness + thr, start - thickness + thr], jamb * 0.92, MAT_WOOD);
+    }
     if at_lo {
-        m.face([start, start - thickness, hs - thickness, hs], jamb * 0.90, MAT_WOOD);
+        m.face([start, start - thickness, hs - thickness, hs], jamb * 0.90, mat);
     }
     if at_hi {
-        m.face([end, end - thickness, he - thickness, he], jamb * 0.78, MAT_WOOD);
+        m.face([end, end - thickness, he - thickness, he], jamb * 0.78, mat);
     }
-    // Slim wooden casing trim framing the doorway on the room side.
+    if plain {
+        return;
+    }
     let lip = n * 0.016;
     let cw = 0.055;
     if at_lo {

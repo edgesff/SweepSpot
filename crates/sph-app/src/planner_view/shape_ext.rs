@@ -109,7 +109,7 @@ pub(super) fn shape_hint_for(r: RoomDims, l_ext_mode: bool) -> String {
                 let ext_w = units::len(cut_width);
                 let ext_l = units::len(box_l - cut_length);
                 format!(
-                    "Main {main_w} × {outer_l} + {ext_w} × {ext_l} wing at {} · outer span {outer_w} × {outer_l}.",
+                    "Main {main_w} × {outer_l} + {ext_w} × {ext_l} wing at {} · outer span {outer_w} × {outer_l}. Need a wall between them? Add → Walls & openings → Wall.",
                     wing.name()
                 )
             } else {

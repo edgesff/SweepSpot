@@ -120,6 +120,10 @@ fn ceiling_copy_step(layout: &Layout, sources: &[RoomObject]) -> Option<(f64, f6
 /// ceiling panel stays under the ceiling, a step away from the original.
 fn duplicate_object_in_layout(layout: &Layout, src: RoomObject) -> RoomObject {
     let room = layout.room;
+    if src.is_ceiling_soffit() {
+        let placed = layout.new_ceiling_soffit();
+        return Layout::unnamed_copy(placed);
+    }
     if src.kind.is_treatment() && !src.is_ceiling_panel() {
         let placed = layout.new_object(src.kind);
         let (lo, hi) = treatment_box(room, &placed);
@@ -232,8 +236,8 @@ pub(super) fn duplicate_objects_in_layout(layout: &mut Layout, sources: &[RoomOb
         } else {
             duplicate_object_in_layout(layout, src)
         };
-        // The copy has not been put anywhere by hand yet.
-        let copy = RoomObject { pinned: false, ..copy };
+        // The copy has not been put anywhere by hand yet, and clears any custom name ID.
+        let copy = Layout::unnamed_copy(RoomObject { pinned: false, ..copy });
         added.push(layout.objects.len());
         layout.objects.push(copy);
     }
@@ -287,6 +291,10 @@ pub(super) fn duplicate_items(ctrl: &Rc<RefCell<Controller>>, indices: Vec<usize
             copy.sub_facing = sp.sub_facing;
             copy.stand_disabled = sp.stand_disabled;
             copy.stand_height_m = sp.stand_height_m;
+            copy.cabinet_w_m = sp.cabinet_w_m;
+            copy.cabinet_h_m = sp.cabinet_h_m;
+            copy.axis_x_m = sp.axis_x_m;
+            copy.axis_y_m = sp.axis_y_m;
             let new_item = 1 + c.layout.speakers.len();
             c.layout.speakers.push(copy);
             shift_axis_locks_inserted(&mut c.axis_locks, new_item);
@@ -302,7 +310,7 @@ pub(super) fn duplicate_items(ctrl: &Rc<RefCell<Controller>>, indices: Vec<usize
 
         for k in duplicate_objects_in_layout(&mut c.layout, &obj_sources) {
             new_indices.push(object_item(&c.layout, k));
-            single_label = c.layout.objects[k].display_name();
+            single_label = c.layout.object_display_name(k);
         }
 
         c.layout.clamp_into_room();
@@ -365,7 +373,7 @@ pub(super) fn toggle_reflection_panel_in_layout(
     let treating = wall_panel_treating(room, &layout.objects, panel, wall, wall_coord, x, y, z)
         .or_else(|| wall_panel_through(room, &layout.objects, through, wall, wall_coord));
     if let Some(obj_k) = treating {
-        let name = layout.objects[obj_k].display_name();
+        let name = layout.object_display_name(obj_k);
         layout.objects.remove(obj_k);
         return PanelToggle::RemovedObject { obj_k, name };
     }
@@ -434,7 +442,7 @@ pub(super) fn toggle_ceiling_reflection_panel(ctrl: &Rc<RefCell<Controller>>, r:
 /// returns the message to show.
 pub(super) fn toggle_ceiling_panel_in_controller(c: &mut Controller, r: &CeilingReflection) -> String {
     // The name of the panel that goes, read before it is gone.
-    let covering = c.layout.ceiling_panel_treating(r).map(|k| c.layout.objects[k].display_name());
+    let covering = c.layout.ceiling_panel_treating(r).map(|k| c.layout.object_display_name(k));
     match c.layout.toggle_ceiling_panel(r) {
         CeilingToggle::Removed(obj_k) => {
             // Its item index as it was: the objects follow the speakers.
@@ -446,7 +454,7 @@ pub(super) fn toggle_ceiling_panel_in_controller(c: &mut Controller, r: &Ceiling
         CeilingToggle::Added(obj_k) => {
             let item_idx = object_item(&c.layout, obj_k);
             c.selection.select_single(item_idx);
-            format!("Placed {} (adjust thickness in Props).", c.layout.objects[obj_k].display_name())
+            format!("Placed {} (adjust thickness in Props).", c.layout.object_display_name(obj_k))
         }
     }
 }
@@ -468,7 +476,7 @@ pub(super) fn add_ceiling_panel(c: &mut Controller) -> bool {
 pub(super) fn floor_object_under(layout: &Layout, x: f64, y: f64, tol: f64) -> Option<usize> {
     let tol = if tol.is_finite() { tol.clamp(0.0, 0.5) } else { 0.0 };
     let hit = |o: &RoomObject| {
-        if o.is_ceiling_panel() {
+        if o.is_overhead() {
             return false;
         }
         let (gx, gy) = super::items::plan_gap_offset(layout.room, o);

@@ -626,6 +626,9 @@ fn taken_by(room: RoomDims, panel: &RoomObject, seg: &WallSegment, o: &RoomObjec
         ObjectKind::Window => crate::openings::window_box(room, o)
             .filter(|_| crate::openings::window_wall(room, o) == wall_of(seg))
             .and_then(|b| in_front(IN_FRONT_M, b)),
+        ObjectKind::Opening => crate::openings::wall_opening_box(room, o)
+            .filter(|_| crate::openings::wall_opening_wall(room, o) == wall_of(seg))
+            .and_then(|b| in_front(IN_FRONT_M, b)),
         ObjectKind::Door => {
             // Its doorway and the floor it swings over.
             let c = o.clamped(room);
@@ -705,8 +708,8 @@ fn is_clear(plan: &Layout, room: RoomDims, o: &RoomObject) -> bool {
     })
 }
 
-/// Whether the wall panel `o`, not in `plan` yet, hangs over a window, a door or the glass of a
-/// bay, or on no wall at all. Furniture in front of it does not matter: it was hung there by hand.
+/// Whether the wall panel `o`, not in `plan` yet, hangs over a window, a door, a wall opening or the
+/// glass of a bay, or on no wall at all. Furniture in front of it does not matter: it was hung there by hand.
 fn over_opening(plan: &Layout, room: RoomDims, o: &RoomObject) -> bool {
     let Some((wall, coord)) = backing_wall_coord(room, o) else { return true };
     let (across, along) = if matches!(wall, Wall::Left | Wall::Right) { (0, 1) } else { (1, 0) };
@@ -730,6 +733,10 @@ fn over_opening(plan: &Layout, room: RoomDims, o: &RoomObject) -> bool {
             ObjectKind::Window => {
                 crate::openings::window_wall(room, other) == Some(wall)
                     && crate::openings::window_box(room, other).is_some_and(covers)
+            }
+            ObjectKind::Opening => {
+                crate::openings::wall_opening_wall(room, other) == Some(wall)
+                    && crate::openings::wall_opening_box(room, other).is_some_and(covers)
             }
             ObjectKind::Door => {
                 let c = other.clamped(room);

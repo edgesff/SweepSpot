@@ -12,6 +12,12 @@ pub const MAIN_ABOVE_TWEETER_M: f64 = 0.135;
 pub const STAND_HEIGHT_MIN_M: f64 = 0.02;
 /// Maximum custom stand height, m.
 pub const STAND_HEIGHT_MAX_M: f64 = 2.00;
+/// Allowed external speaker cabinet width range, m.
+pub const SPEAKER_WIDTH_RANGE_M: (f64, f64) = (0.05, 1.50);
+/// Allowed external speaker cabinet depth range, m.
+pub const SPEAKER_DEPTH_RANGE_M: (f64, f64) = (0.05, 1.50);
+/// Allowed external speaker cabinet height range, m.
+pub const SPEAKER_HEIGHT_RANGE_M: (f64, f64) = (0.08, 2.50);
 /// Default desktop stand / riser height when enabling a custom stand on an elevated surface, m.
 pub const DEFAULT_DESKTOP_STAND_M: f64 = 0.15;
 /// Default floor stand height when enabling a custom stand on the floor, m.
@@ -21,10 +27,41 @@ pub const DEFAULT_FLOOR_STAND_M: f64 = 0.65;
 pub const SUPPORT_SURFACE_TOL_M: f64 = 0.01;
 
 impl PlannedSpeaker {
+    /// Total vertical height of the speaker cabinet, m (uses `cabinet_h_m` when set).
+    pub fn cabinet_height(&self) -> f64 {
+        if let Some(h) = self.cabinet_h_m.filter(|v| v.is_finite() && *v > 0.0) {
+            h.clamp(SPEAKER_HEIGHT_RANGE_M.0, SPEAKER_HEIGHT_RANGE_M.1)
+        } else if self.role.is_sub() {
+            self.depth()
+        } else if self.is_tower() {
+            TOWER_BELOW_TWEETER_M + super::MAIN_ABOVE_TWEETER_M
+        } else {
+            BOOKSHELF_BELOW_TWEETER_M + super::MAIN_ABOVE_TWEETER_M
+        }
+    }
+
+    /// Horizontal acoustic-axis offset on the front baffle from cabinet centre (`+` = right), m.
+    pub fn axis_x(&self) -> f64 {
+        let lim = (0.5 * self.width() - 0.01).max(0.0);
+        self.axis_x_m.filter(|v| v.is_finite()).map(|v| v.clamp(-lim, lim)).unwrap_or(0.0)
+    }
+
     /// Vertical distance from the cabinet bottom to the driver reference point (`pos.z`), m.
     pub fn below_driver(&self) -> f64 {
+        let h = self.cabinet_height();
+        let hi = (h - 0.02).max(0.02);
+        let lo = 0.02_f64.min(hi);
+        if let Some(y) = self.axis_y_m.filter(|v| v.is_finite()) {
+            return y.clamp(lo, hi);
+        }
         if self.role.is_sub() {
-            0.5 * self.depth()
+            0.5 * h
+        } else if self.cabinet_h_m.is_some_and(|v| v.is_finite() && v > 0.0) {
+            if h >= 0.25 {
+                (h - super::MAIN_ABOVE_TWEETER_M).clamp(lo, hi)
+            } else {
+                (0.66 * h).clamp(lo, hi)
+            }
         } else if self.is_tower() {
             TOWER_BELOW_TWEETER_M
         } else {
@@ -32,9 +69,46 @@ impl PlannedSpeaker {
         }
     }
 
-    /// Total vertical height of the speaker cabinet, m.
-    pub fn cabinet_height(&self) -> f64 {
-        self.below_driver() + self.top_clearance()
+    /// Tower woofer height measured above the bottom of the cabinet, m.
+    pub fn woofer_offset_from_bottom(&self) -> f64 {
+        (self.bass_z() - self.cabinet_bottom_z()).clamp(0.0, self.cabinet_height())
+    }
+
+    /// Set a tower speaker's woofer height relative to the cabinet bottom, m.
+    pub fn set_woofer_offset_from_bottom(&mut self, offset_m: f64) {
+        if !self.is_tower() || !offset_m.is_finite() {
+            return;
+        }
+        let max_off = (self.pos.z - self.cabinet_bottom_z()).max(0.02).min(self.cabinet_height());
+        let off = offset_m.clamp(0.0, max_off);
+        self.woofer_z = (self.cabinet_bottom_z() + off).clamp(0.05, self.pos.z.max(0.05));
+    }
+
+    /// Set the height of the bottom of the speaker cabinet above the floor, m.
+    ///
+    /// Keeps the acoustic axis and any tower woofer synced with the cabinet:
+    /// - Auto stand-mount: adjusts `pos.z` so the auto floor stand reaches `target_bottom_z`.
+    /// - Custom stand-mount: lifts the stand base when raising above the stand height, or clamps
+    ///   the stand down when lowering below it.
+    /// - No stand / tower / sub: sets `support_z` directly.
+    pub fn set_cabinet_bottom_z(&mut self, target_bottom_z: f64, ceiling: f64) {
+        if !target_bottom_z.is_finite() {
+            return;
+        }
+        let max_bot = (ceiling - self.cabinet_height()).max(0.0);
+        let bot = target_bottom_z.clamp(0.0, max_bot);
+        let max_z = (ceiling - 0.05).max(0.05);
+        let new_z = (bot + self.below_driver()).clamp(0.05, max_z);
+        let dz = new_z - self.pos.z;
+        self.pos.z = new_z;
+        if self.is_tower() && self.woofer_z.is_finite() && self.woofer_z > 0.0 {
+            self.woofer_z = (self.woofer_z + dz).clamp(0.05, self.pos.z.max(0.05));
+        }
+        if let Some(sh) = self.stand_height_m.filter(|v| v.is_finite()) {
+            if bot < sh {
+                self.stand_height_m = Some(bot.max(0.0));
+            }
+        }
     }
 
     /// Height of the bottom of the speaker cabinet above the floor, m.

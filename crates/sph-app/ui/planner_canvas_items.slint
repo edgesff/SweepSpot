@@ -38,7 +38,7 @@ export component PlannerCanvasItemsLayer inherits Rectangle {
             ? (self.is-head
                 ? (self.seats == 1 ? self.head-unit : (self.seats - 1) * self.head-pitch + self.head-unit)
                 : Math.max(40px * self.seats, (self.seats == 1 ? 0.78 : self.seats * 0.55 + 0.2) * root.ppm))
-            : it.kind == 2 ? Math.max(30px, it.depth * root.ppm) : Math.max(26px, 0.22 * root.ppm);
+            : it.kind == 2 ? Math.max(30px, (it.width > 0 ? it.width : it.depth) * root.ppm) : Math.max(26px, (it.width > 0 ? it.width : 0.22) * root.ppm);
         property <length> icon-h: it.kind == 0
             ? (self.is-head ? Math.max(28px, 0.28 * root.ppm) : Math.max(36px, 0.85 * root.ppm))
             : it.kind == 2 ? Math.max(30px, it.depth * root.ppm) : Math.max(24px, it.depth * root.ppm);
@@ -131,12 +131,13 @@ export component PlannerCanvasItemsLayer inherits Rectangle {
                     : it.disabled ? (it.label + "\nOFF") : it.label;
             font-size: it.kind == 2
                 ? (it.disabled ? 7.5px : 8.5px)
-                : (it.label == "Main L" || it.label == "Main R") ? 8px : 11px;
+                : (it.label == "Main L" || it.label == "Main R") ? 8px : 8.5px;
             font-weight: 800;
             color: it.disabled ? Theme.text : white;
             opacity: it.disabled ? 0.72 : 1.0;
             horizontal-alignment: center;
             vertical-alignment: center;
+            overflow: elide;
         }
 
         // The reference point of a speaker (middle of the front baffle) or subwoofer

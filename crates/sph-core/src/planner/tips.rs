@@ -7,11 +7,11 @@ use crate::units::{len, short};
 fn tip_occlusions(layout: &Layout, occluded: &[OccludedSpeaker], items: &mut Vec<(f64, Tip)>) {
     let wall_blocked: Vec<&OccludedSpeaker> = occluded.iter().filter(|o| o.by_object.is_none()).collect();
     if !wall_blocked.is_empty() {
-        let names: Vec<&str> = wall_blocked.iter().map(|o| layout.speakers[o.speaker].role.name()).collect();
+        let names: Vec<String> = wall_blocked.iter().map(|o| speaker_phrase(layout, o.speaker)).collect();
         let (subj, verb, pron) = match names.as_slice() {
-            [a] => (format!("{a} speaker"), "is", "it"),
-            [a, b] => (format!("{a} and {b} speakers"), "are", "them"),
-            _ => (format!("{} speakers", names.join(", ")), "are", "them"),
+            [a] => (a.clone(), "is", "it"),
+            [a, b] => (format!("{a} and {b}"), "are", "them"),
+            _ => (names.join(", "), "are", "them"),
         };
         items.push((
             98.0,
@@ -27,12 +27,16 @@ fn tip_occlusions(layout: &Layout, occluded: &[OccludedSpeaker], items: &mut Vec
     }
     for occ in occluded.iter().filter(|o| o.by_object.is_some()) {
         let Some(k) = occ.by_object else { continue };
-        let obj = layout.objects.get(k).map_or_else(|| "furniture".to_string(), |o| o.display_name().to_lowercase());
-        let sp = layout.speakers[occ.speaker].role.name();
-        // A ceiling panel hangs down into the line: lower is further into it.
-        let hung = layout.objects.get(k).is_some_and(|o| o.is_ceiling_panel());
-        let (fix, is_there) = if hung {
+        let obj = layout.object_custom_name(k).map(str::to_string).unwrap_or_else(|| {
+            layout.objects.get(k).map_or_else(|| "furniture".to_string(), |o| o.display_name().to_lowercase())
+        });
+        let sp = speaker_phrase(layout, occ.speaker);
+        // A ceiling panel or ceiling soffit hangs down into the line.
+        let hung = layout.objects.get(k).is_some_and(|o| o.is_overhead());
+        let (fix, is_there) = if layout.objects.get(k).is_some_and(|o| o.is_ceiling_panel()) {
             ("Move it out of the line or hang it closer to the ceiling (a smaller air gap)", "hangs")
+        } else if hung {
+            ("Move it out of the line or reduce its drop from the ceiling", "hangs")
         } else {
             ("Move it out of the line or lower it", "stands")
         };
@@ -40,7 +44,7 @@ fn tip_occlusions(layout: &Layout, occluded: &[OccludedSpeaker], items: &mut Vec
             95.0,
             Tip::new(
                 TipKind::Warn,
-                format!("The {obj} blocks the {sp} speaker (~{:.0} dB loss). {fix}.", occ.loss_db),
+                format!("The {obj} blocks {sp} (~{:.0} dB loss). {fix}.", occ.loss_db),
                 format!(
                     "It {is_there} directly between the speaker and your ears. Bass bends around it, but midrange \
                      and treble are shadowed, dulling the sound and collapsing the stereo image."

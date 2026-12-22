@@ -29,7 +29,9 @@ mod optimize_treatment;
 mod planner_bass;
 mod planner_bass_components;
 mod planner_mount;
+mod planner_names;
 mod planner_objects;
+mod planner_objects_props;
 mod planner_orient;
 mod planner_side;
 mod planner_sub;
@@ -43,6 +45,8 @@ mod usable;
 
 #[cfg(test)]
 mod extra_tests;
+#[cfg(test)]
+mod issues_30_35_tests;
 #[cfg(test)]
 mod optimize_keep_tests;
 #[cfg(test)]
@@ -63,17 +67,23 @@ pub use optimize_treatment::{anything_to_place, auto_place, auto_place_keeping, 
 pub use planner_bass::{PlannerBassComponent, PlannerBassContext, SeatSpread};
 pub use planner_mount::{
     BOOKSHELF_BELOW_TWEETER_M, DEFAULT_DESKTOP_STAND_M, DEFAULT_FLOOR_STAND_M, MAIN_ABOVE_TWEETER_M,
-    STAND_HEIGHT_MAX_M, STAND_HEIGHT_MIN_M, SUPPORT_SURFACE_TOL_M, TOWER_BELOW_TWEETER_M,
+    SPEAKER_DEPTH_RANGE_M, SPEAKER_HEIGHT_RANGE_M, SPEAKER_WIDTH_RANGE_M, STAND_HEIGHT_MAX_M, STAND_HEIGHT_MIN_M,
+    SUPPORT_SURFACE_TOL_M, TOWER_BELOW_TWEETER_M,
+};
+pub use planner_names::{
+    default_speaker_label, default_speaker_name, sanitize_custom_name, speaker_phrase, truncate_label,
+    MAX_CUSTOM_NAME_LEN,
 };
 pub use planner_objects::{
     Drapes, Mount, ObjectKind, Panel, RoomObject, SeatStyle, WindowSpec, AIR_GAP_MAX_M, CEILING_PANEL_SIZE_M,
-    CEILING_PANEL_THICKNESS_RANGE_M, MIN_TV_HEIGHT_M, OBJECT_HEIGHT_RANGE_M, PANEL_WIDTH_M, TV_BOTTOM_M,
+    CEILING_PANEL_THICKNESS_RANGE_M, CEILING_SOFFIT_DROP_M, CEILING_SOFFIT_SIZE_M, MIN_TV_HEIGHT_M,
+    OBJECT_HEIGHT_RANGE_M, PANEL_WIDTH_M, TV_BOTTOM_M,
 };
 pub use planner_orient::{
-    auto_sub_facing, clamp_speaker_pos, speaker_axis_3d, speaker_bass_pos, speaker_dir_xy, speaker_tilt_deg,
-    speaker_toe_deg, sub_driver_free_gap_m, sub_driver_wall_gap, sub_facing_wall, sub_wall_loading_factor, AimFrame,
-    BOOKSHELF_TILT_MAX_DEG, BOOKSHELF_TILT_MIN_DEG, MAIN_WIDTH_M, TOE_MAX_DEG, TOE_MIN_DEG, TOWER_TILT_MAX_DEG,
-    TOWER_TILT_MIN_DEG,
+    auto_sub_facing, baffle_right, clamp_speaker_pos, speaker_axis_3d, speaker_bass_pos, speaker_dir_xy,
+    speaker_tilt_deg, speaker_toe_deg, sub_driver_free_gap_m, sub_driver_wall_gap, sub_facing_wall,
+    sub_wall_loading_factor, AimFrame, BOOKSHELF_TILT_MAX_DEG, BOOKSHELF_TILT_MIN_DEG, MAIN_WIDTH_M, TOE_MAX_DEG,
+    TOE_MIN_DEG, TOWER_TILT_MAX_DEG, TOWER_TILT_MIN_DEG,
 };
 pub use planner_side::{side_heatmap, side_heatmap_at, side_heatmap_on_axis, side_slice_pos, side_slice_x, SideAxis};
 pub use planner_sub::{PlannedSubAlignment, PLANNER_AUTO_CROSSOVERS_HZ};
@@ -211,6 +221,23 @@ pub struct PlannedSpeaker {
     /// `stand_disabled` is true or for towers and subwoofers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stand_height_m: Option<f64>,
+    /// External cabinet width across the front baffle, m (`None` = default `MAIN_WIDTH_M` or sub depth).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cabinet_w_m: Option<f64>,
+    /// External cabinet height, m (`None` = default height for stand-mount / tower, or sub depth).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cabinet_h_m: Option<f64>,
+    /// Horizontal acoustic-axis offset on the front baffle from its centre (`+` = viewer's right,
+    /// `−` = viewer's left), m (`None` = centred `0.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis_x_m: Option<f64>,
+    /// Vertical acoustic-axis (tweeter / sub driver) height above the cabinet bottom, m
+    /// (`None` = type default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis_y_m: Option<f64>,
+    /// Compact key into [`Layout::names`] for a user-assigned custom name (`0` = unnamed).
+    #[serde(default, skip_serializing_if = "planner_names::is_zero_u32")]
+    pub name_id: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -241,6 +268,11 @@ impl PlannedSpeaker {
             sub_facing: None,
             stand_disabled: false,
             stand_height_m: None,
+            cabinet_w_m: None,
+            cabinet_h_m: None,
+            axis_x_m: None,
+            axis_y_m: None,
+            name_id: 0,
         }
     }
 
@@ -344,6 +376,12 @@ pub struct Layout {
     /// file when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub set_aside: Vec<SetAsideSpeaker>,
+    /// Custom name assigned to the listening seat (`""` = default name).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub seat_name: String,
+    /// Custom names assigned to speakers and room objects, keyed by `name_id`.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub names: std::collections::BTreeMap<u32, String>,
 }
 
 /// How much the room's furnishings soak up bass ringing, in words: each sets [`Layout::rt60_s`].

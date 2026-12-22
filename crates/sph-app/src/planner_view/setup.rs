@@ -170,6 +170,7 @@ pub fn setup(ui: &AppWindow, rating_limits: sph_core::freq_limits::RatingFreqLim
     distance_ops::connect_distance_callbacks(ui, &ctrl);
     pill_layout::connect_pill_layout_callbacks(ui, &ctrl);
     auto_rules::connect(ui, &ctrl);
+    speaker_edits::connect_speaker_and_name_callbacks(ui, &ctrl);
     ux_helpers::connect_ux_callbacks(ui, &ctrl);
 
     if let Some(note) = unreadable {
@@ -331,6 +332,8 @@ pub(super) fn object_size_text(kind: ObjectKind) -> String {
     } else if kind == ObjectKind::Tv {
         let screen = kind.default_height() - sph_core::planner::TV_BOTTOM_M;
         format!("{} wide × {} tall", units::len(w), units::len(screen))
+    } else if kind == ObjectKind::Wall {
+        format!("{} × {} · full height", units::short(w), units::short(d))
     } else {
         format!("{} × {}", units::len(w), units::len(d))
     }

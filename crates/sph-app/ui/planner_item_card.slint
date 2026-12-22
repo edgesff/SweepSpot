@@ -9,6 +9,7 @@ import { SubTunePanel } from "sub_controls.slint";
 import { PropField, PropChip, SpeakerOrientSection } from "planner_item_card_parts.slint";
 import { PanelTypeChooser } from "planner_panel_types.slint";
 import { SpeakerMountSection } from "planner_mount_section.slint";
+import { SpeakerSpecsSection } from "planner_speaker_specs.slint";
 
 export component PlannerItemCard inherits Rectangle {
     in property <PlannerSelectedCard> card;
@@ -207,6 +208,16 @@ export component PlannerItemCard inherits Rectangle {
             Rectangle {
                 height: 1px;
                 background: Theme.line;
+            }
+
+            // Optional custom name (leave blank to use the default generated name).
+            PropField {
+                label: "NAME";
+                unit: "";
+                scrubbable: false;
+                tip: "Assign a custom name used throughout the plan, 3D view, bass graphs, and tips (leave blank for default)";
+                value: root.card.custom-name;
+                commit => { Planner.item-name-entered(root.card.item-index, self.text); }
             }
 
             // Position & dimensions fields (3-col for Seat, 2×2 grid for 4-field Speakers & Objects).
@@ -457,6 +468,10 @@ export component PlannerItemCard inherits Rectangle {
                 }
             }
 
+            if root.card.is-speaker: SpeakerSpecsSection {
+                card: root.card;
+            }
+
             // Wall panel thickness selector (5/10/15 cm or 2"/4"/6").
             if root.card.is-wall-panel && !root.card.is-ceiling-panel: VerticalLayout {
                 spacing: 2px;
@@ -658,20 +673,88 @@ export component PlannerItemCard inherits Rectangle {
                 }
             }
 
-            // Object height + inline Rotate 90° (furniture, doors, windows, TV & soffits).
-            if root.card.height-text != "" && !root.card.is-wall-panel: HorizontalLayout {
+            // Soffit bass trap mount selector: vertical corner vs ceiling–wall horizontal.
+            if root.card.is-soffit: VerticalLayout {
+                spacing: 2px;
+                opacity: root.card.disabled ? 0.62 : 1.0;
+                Text {
+                    text: "MOUNT";
+                    font-size: Theme.fs-xs;
+                    font-weight: 700;
+                    letter-spacing: 0.3px;
+                    color: Theme.faint;
+                }
+                Segmented {
+                    small: true;
+                    controlled: true;
+                    height: 24px;
+                    items: ["Corner (vertical)", "Ceiling–wall"];
+                    tips: [
+                        "Vertical corner bass trap standing on the floor (or lifted via ABOVE FLOOR)",
+                        "Horizontal soffit bass trap running along a ceiling–wall corner (no floor footprint)"
+                    ];
+                    current: root.card.is-ceiling-soffit ? 1 : 0;
+                    changed(i) => { Planner.item-soffit-mount-chosen(root.card.item-index, i); }
+                }
+            }
+
+            // Vertical soffit trap: height and mounting height above floor.
+            if root.card.height-text != "" && root.card.has-bottom-height && !root.card.is-wall-panel: VerticalLayout {
+                spacing: 5px;
+                opacity: root.card.disabled ? 0.62 : 1.0;
+                HorizontalLayout {
+                    spacing: 5px;
+                    PropField {
+                        width: (parent.width - parent.spacing) / 2;
+                        label: "TRAP HEIGHT";
+                        tip: "Height of the soffit bass trap itself, bottom edge to top edge (Enter to apply)";
+                        value: root.card.height-text;
+                        dimmed: root.card.disabled;
+                        focus-request: root.req-height;
+                        has-tab-prev: root.card.depth-text != "";
+                        has-tab-next: true;
+                        tab-prev => { root.req-d += 1; }
+                        tab-next => { root.req-panel-bottom += 1; }
+                        commit => { Planner.item-height-entered(root.card.item-index, self.text); }
+                    }
+                    PropField {
+                        width: (parent.width - parent.spacing) / 2;
+                        label: "ABOVE FLOOR";
+                        tip: "Mounting height of the soffit trap's bottom edge above the floor (0 = floor; e.g. 120 cm to mount in upper half of corner)";
+                        value: root.card.panel-bottom-text;
+                        dimmed: root.card.disabled;
+                        focus-request: root.req-panel-bottom;
+                        has-tab-prev: true;
+                        tab-prev => { root.req-height += 1; }
+                        commit => { Planner.item-panel-bottom-entered(root.card.item-index, self.text); }
+                    }
+                }
+                Text {
+                    text: root.card.panel-top-text;
+                    font-size: Theme.fs-xs;
+                    color: Theme.faint;
+                    overflow: elide;
+                }
+            }
+
+            // Object height + inline Rotate 90° (furniture, doors, windows, openings, TV & ceiling soffits).
+            if root.card.height-text != "" && !root.card.has-bottom-height: HorizontalLayout {
                 spacing: 5px;
                 opacity: root.card.disabled ? 0.62 : 1.0;
                 PropField {
                     horizontal-stretch: 1;
-                    label: (root.card.is-window || root.card.is-tv) ? "TOP" : "HEIGHT";
+                    label: (root.card.is-window || root.card.is-tv) ? "TOP" : root.card.is-ceiling-soffit ? "DROP" : "HEIGHT";
                     tip: root.card.is-window
                         ? "Height of the top of the glass above the floor; the glass runs from the sill up to here (Enter to apply; supports math like 210cm or 84in)"
                         : root.card.is-tv
                             ? "Height of the top of the TV screen above the floor (Enter to apply; supports math like 150cm or 60in)"
-                            : root.card.openable
-                                ? "Height of the doorway and door leaf above the floor (Enter to apply; default 2.0 m)"
-                                : "Height of its top above the floor (Enter to apply; supports math like 90cm or 36in)";
+                            : root.card.is-ceiling-soffit
+                                ? "Vertical drop of the ceiling–wall soffit trap down from the ceiling (Enter to apply; default 42 cm)"
+                                : root.card.is-opening
+                                    ? "Height of the wall opening above the floor (up to full ceiling height; default 2.0 m)"
+                                    : root.card.openable
+                                        ? "Height of the doorway and door leaf above the floor (Enter to apply; default 2.0 m)"
+                                        : "Height of its top above the floor (Enter to apply; supports math like 90cm or 36in)";
                     value: root.card.height-text;
                     dimmed: root.card.disabled;
                     focus-request: root.req-height;
@@ -716,7 +799,7 @@ export component PlannerItemCard inherits Rectangle {
                         tip: "Snap front-to-back to the room's centre line";
                         clicked => { Planner.item-center(root.card.item-index, 1); }
                     }
-                    if root.card.rotatable && root.card.height-text == "" && !root.card.is-sub: PropChip {
+                    if root.card.rotatable && (root.card.height-text == "" || (root.card.has-bottom-height && !root.card.is-wall-panel)) && !root.card.is-sub: PropChip {
                         horizontal-stretch: 1;
                         label: "Rotate 90°";
                         tip: root.card.openable

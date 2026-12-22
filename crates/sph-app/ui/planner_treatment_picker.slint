@@ -110,6 +110,14 @@ export component PlannerTreatmentPicker inherits VerticalLayout {
             tip: "Add a " + Planner.object-labels[8] + " panel under the ceiling (" + Planner.ceiling-panel-size + "), halfway between the main speakers and the seat: treats the ceiling reflection & decay. Adjust thickness and air gap in Properties.";
             clicked => { Planner.add-ceiling-panel(); }
         }
+        TreatChip {
+            horizontal-stretch: 1;
+            preferred-width: 10px;
+            is-soffit: true;
+            text: "Ceiling soffit";
+            tip: "Add a horizontal soffit bass trap along a ceiling–wall corner (no floor footprint): damps axial & tangential bass modes along the upper room boundary.";
+            clicked => { Planner.add-ceiling-soffit(); }
+        }
     }
 
     // All the ceiling panels at once: select them.

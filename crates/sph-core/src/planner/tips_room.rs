@@ -30,9 +30,9 @@ pub(super) fn tip_reflections_and_room(
             Tip::new(
                 TipKind::Info,
                 format!(
-                    "The {} reflects the {} speaker {rel_phrase}, {:.1} ms late. A panel at its marker reduces it.",
+                    "The {} reflects {} {rel_phrase}, {:.1} ms late. A panel at its marker reduces it.",
                     wall_name(r.wall),
-                    layout.speakers[r.speaker].role.name(),
+                    speaker_phrase(layout, r.speaker),
                     r.delay_ms,
                 ),
                 "ITU-R BS.1116 asks critical listening rooms for reflections within 15 ms to be at least 10 dB below \
@@ -118,14 +118,23 @@ pub(super) fn tip_reflections_and_room(
     }
 
     if crate::openings::any_open_door(layout.room, &layout.objects) {
+        let has_opening = layout
+            .objects
+            .iter()
+            .any(|o| o.kind == ObjectKind::Opening && crate::openings::wall_opening_wall(layout.room, o).is_some());
+        let headline = if has_opening {
+            "An open door or wall opening lets sound out into the next room: shorter echo, a little less bass ringing."
+        } else {
+            "An open door lets sound out into the next room: shorter echo, a little less bass ringing."
+        };
         items.push((
             45.0,
             Tip::new(
                 TipKind::Info,
-                "An open door lets sound out into the next room: shorter echo, a little less bass ringing.",
-                "The bass prediction with a door open is a rough guide: the opening is counted as a perfect \
-                 absorber, but the room behind it changes the bass modes in ways this model does not include. \
-                 Measure with the door as it will be when you listen.",
+                headline,
+                "The bass prediction with an open doorway or wall opening is a rough guide: the opening is counted \
+                 as a perfect absorber, but the room behind it changes the bass modes in ways this model does not \
+                 include. Measure with the opening as it will be when you listen.",
             )
             .with_topic(LabTopic::DoorsGlassDrapes),
         ));

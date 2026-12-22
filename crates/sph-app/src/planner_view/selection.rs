@@ -316,6 +316,8 @@ fn item_kind_and_color(layout: &Layout, idx: usize) -> (i32, Color) {
             ObjectKind::Panel5 | ObjectKind::Panel10 | ObjectKind::Panel15 => 7,
             ObjectKind::Window => 8,
             ObjectKind::Tv => 9,
+            ObjectKind::Opening => 10,
+            ObjectKind::Wall => 11,
             _ => 3,
         };
         let color = if o.kind.is_treatment() {
@@ -345,8 +347,13 @@ fn item_subtitle(layout: &Layout, idx: usize) -> String {
         let dims = if o.kind == ObjectKind::Window {
             let (z0, z1) = sph_core::openings::window_z(room, &o);
             format!("{} wide · glass {} tall", units::len(o.w.max(o.d)), units::len(z1 - z0))
+        } else if o.kind == ObjectKind::Opening {
+            let top = sph_core::openings::opening_top(room, &o.clamped(room));
+            format!("{} wide · {} tall", units::len(o.w.max(o.d)), units::len(top))
         } else if o.is_ceiling_panel() {
             format!("{} × {} · under the ceiling", units::len(o.w), units::len(o.d))
+        } else if o.is_ceiling_soffit() {
+            format!("{} × {} · ceiling–wall", units::len(o.w), units::len(o.d))
         } else if o.kind == ObjectKind::Tv {
             let (z0, z1) = o.tv_z(room);
             format!("{} wide · screen {} tall", units::len(o.w.max(o.d)), units::len(z1 - z0))
@@ -371,7 +378,11 @@ fn item_subtitle(layout: &Layout, idx: usize) -> String {
 
 fn stable_title(layout: &Layout, idx: usize, fallback: &str) -> String {
     if let Some(k) = object_index(layout, idx) {
-        layout.objects[k].display_name()
+        layout.object_display_name(k)
+    } else if idx == 0 {
+        layout.seat_display_name()
+    } else if let Some(sp_idx) = idx.checked_sub(1).filter(|&i| i < layout.speakers.len()) {
+        layout.speaker_display_name(sp_idx)
     } else {
         fallback.to_string()
     }
@@ -433,14 +444,23 @@ pub(super) fn build_selected_cards(
             .unwrap_or((false, -1));
         // A treatment piece: where its type is in the chooser (0: the built-in values).
         let treatment = object_index(layout, idx).filter(|&k| layout.objects[k].kind.is_treatment());
-        // Where a 5/10/15 cm panel is mounted, worked out once for the fields below.
-        let mounted = object_index(layout, idx)
-            .map(|k| layout.objects[k])
-            .filter(|o| o.kind.is_wall_panel())
+        let obj = object_index(layout, idx).map(|k| layout.objects[k]);
+        let mounted = obj
+            .filter(|o| o.kind.is_wall_panel() || o.is_vertical_soffit())
             .map(|o| (o, sph_core::mounting::mounting(layout.room, &o)));
-        // A wall panel's bottom and top edge above the floor as it hangs now.
-        let panel_z = mounted.filter(|(o, _)| o.is_wall_panel()).map(|(_, m)| m.panel_z());
-        let air_gap = mounted.map(|(o, m)| air_gap_fields(&o, &m));
+        let panel_z = mounted.filter(|(o, _)| o.has_bottom_height()).map(|(_, m)| m.panel_z());
+        let air_gap = mounted.filter(|(o, _)| o.kind.is_wall_panel()).map(|(o, m)| air_gap_fields(&o, &m));
+        let custom_name = if idx == 0 {
+            layout.seat_custom_name().unwrap_or_default().to_string()
+        } else if let Some(k) = object_index(layout, idx) {
+            layout.object_custom_name(k).unwrap_or_default().to_string()
+        } else {
+            layout.speaker_custom_name(idx - 1).unwrap_or_default().to_string()
+        };
+        let is_soffit = obj.is_some_and(|o| o.kind == ObjectKind::Soffit);
+        let is_ceiling_soffit = obj.is_some_and(|o| o.is_ceiling_soffit());
+        let has_bottom_height = obj.is_some_and(|o| o.has_bottom_height());
+        let is_opening = obj.is_some_and(|o| o.kind == ObjectKind::Opening);
         let ceiling_panel = object_index(layout, idx).map(|k| layout.objects[k]).filter(|o| o.is_ceiling_panel());
         let is_ceiling_panel = ceiling_panel.is_some();
         let full_detail = if card.reference.is_empty() {
@@ -552,6 +572,18 @@ pub(super) fn build_selected_cards(
                 .or_else(|| tv.map(|o| units::field(o.tv_z(layout.room).0)))
                 .unwrap_or_default()
                 .into(),
+            custom_name: custom_name.into(),
+            is_soffit,
+            is_ceiling_soffit,
+            has_bottom_height,
+            is_opening,
+            speaker_height_text: card.specs.height_text.into(),
+            speaker_width_text: card.specs.width_text.into(),
+            speaker_depth_text: card.specs.depth_text.into(),
+            axis_x_text: card.specs.axis_x_text.into(),
+            axis_y_text: card.specs.axis_y_text.into(),
+            woofer_offset_text: card.specs.woofer_offset_text.into(),
+            speaker_bottom_text: card.specs.bottom_text.into(),
         });
     }
     out

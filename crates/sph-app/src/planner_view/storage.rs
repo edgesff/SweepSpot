@@ -199,6 +199,7 @@ impl SavedPlanner {
         }
         self.auto_rules = auto_rules::sanitized(self.auto_rules);
         self.layout.crossover_hz = clamp_crossover_hz(self.layout.crossover_hz);
+        self.layout.prune_unused_names();
         self.layout.clamp_into_room();
         if self.map_modes_version < 1 && self.map_mode == 3 {
             self.map_mode = MAP_OFF;

@@ -372,6 +372,9 @@ fn placement_zone_text(room: RoomDims, o: &RoomObject, gap: f64) -> &'static str
         }
         treatment::TreatmentZone::Ceiling if gap > 0.0 => "Hung under the ceiling — treats reflections and room modes",
         treatment::TreatmentZone::Ceiling => "Flush under the ceiling — treats reflections and room modes",
+        treatment::TreatmentZone::CeilingCorner => {
+            "Ceiling–wall corner — damps axial and tangential modes along the upper boundary"
+        }
     }
 }
 
@@ -389,6 +392,9 @@ pub(super) fn treatment_selection_note(room: RoomDims, o: &RoomObject, gap: f64)
             "Thin ceiling absorber (best for first reflections & 500 Hz–4 kHz)."
         }
         ObjectKind::Panel10 if o.is_ceiling_panel() => "Broadband ceiling absorber (effective down to 125–250 Hz).",
+        ObjectKind::Soffit if o.is_ceiling_soffit() => {
+            "Horizontal ceiling–wall bass trap (damps 20–250 Hz modes & 125 Hz+ decay with no floor footprint)."
+        }
         ObjectKind::Soffit => "Broadband corner bass trap (damps 20–250 Hz modes & 125 Hz+ decay).",
         ObjectKind::Panel5 => "Thin wall absorber (best for first reflections & 500 Hz–4 kHz).",
         ObjectKind::Panel10 => "Broadband wall absorber (effective down to 125–250 Hz).",
@@ -441,13 +447,16 @@ pub(super) fn item_lab_id(layout: &Layout, idx: usize) -> i32 {
                 lab_id_for_topic(sph_core::planner::LabTopic::PanelAirGap)
             }
             ObjectKind::Soffit | ObjectKind::Rug => lab_id_for_topic(sph_core::planner::LabTopic::WhyRugsMissBass),
-            ObjectKind::Door | ObjectKind::Window => lab_id_for_topic(sph_core::planner::LabTopic::DoorsGlassDrapes),
-            ObjectKind::Desk | ObjectKind::TvConsole | ObjectKind::Tv => {
+            ObjectKind::Door | ObjectKind::Window | ObjectKind::Opening => {
+                lab_id_for_topic(sph_core::planner::LabTopic::DoorsGlassDrapes)
+            }
+            ObjectKind::Desk | ObjectKind::DiningTable | ObjectKind::TvConsole | ObjectKind::Tv => {
                 lab_id_for_topic(sph_core::planner::LabTopic::DeskConsoleBounce)
             }
-            ObjectKind::Bed | ObjectKind::Sofa | ObjectKind::Cabinet => {
+            ObjectKind::Bed | ObjectKind::Sofa | ObjectKind::Chair | ObjectKind::Cabinet | ObjectKind::Bookshelf => {
                 lab_id_for_topic(sph_core::planner::LabTopic::BassVsObjects)
             }
+            ObjectKind::Wall => lab_id_for_topic(sph_core::planner::LabTopic::AsymmetricWalls),
         };
     }
     match layout.speakers.get(idx - 1) {

@@ -134,7 +134,9 @@ impl PlannerBassContext {
             .iter()
             .map(|&idx| {
                 let sp = &layout.speakers[idx];
-                if sp.role.is_sub() {
+                if let Some(custom) = layout.speaker_custom_name(idx) {
+                    (custom.to_string(), super::truncate_label(custom, 12), sp.role.is_sub())
+                } else if sp.role.is_sub() {
                     ("Subwoofer".to_string(), "Sub".to_string(), true)
                 } else if sp.is_tower() {
                     (format!("{} tower", sp.role.name()), format!("{} tower", sp.role.short()), false)

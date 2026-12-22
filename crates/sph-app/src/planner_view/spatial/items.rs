@@ -1,12 +1,13 @@
 //! 3D mesh builders for room contents: furniture, acoustic treatments, speakers, subwoofers, and seats.
 
 use super::mesh::{
-    point, rgb, Block, Mesh, MAT_ACOUSTIC, MAT_CABINET, MAT_FABRIC, MAT_GLASS, MAT_METAL, MAT_RUG, MAT_WOOD,
+    point, rgb, Block, Mesh, MAT_ACOUSTIC, MAT_CABINET, MAT_FABRIC, MAT_FLAT, MAT_GLASS, MAT_METAL, MAT_RUG, MAT_WALL,
+    MAT_WOOD,
 };
 use super::openings;
 use glam::{vec3, Vec3};
 use sph_core::mounting::mounting;
-use sph_core::planner::{Layout, ObjectKind, PlannedSpeaker, RoomObject, Wall, MAIN_WIDTH_M, SEAT_PITCH_M};
+use sph_core::planner::{baffle_right, Layout, ObjectKind, PlannedSpeaker, RoomObject, Wall, SEAT_PITCH_M};
 
 fn sofa(m: &mut Mesh, b: Block, count: usize, base: Vec3) {
     let dark = base * 0.72;
@@ -42,16 +43,32 @@ fn oriented_block(b: Block, facing: u8) -> Block {
     }
 }
 
+fn interior_wall(m: &mut Mesh, o: &RoomObject, color: Option<Vec3>) -> Block {
+    let [x, y, w, d] = [o.x, o.y, o.w, o.d].map(|v| v as f32);
+    let h = o.wall_height(m.room) as f32;
+    let b = Block::aligned(vec3(x, y, 0.), vec3(x + w, y + d, h));
+    let paint = color.unwrap_or_else(|| rgb(if m.dark { 0x748298 } else { 0xdde5ee }));
+    let trim = color.unwrap_or_else(|| rgb(if m.dark { 0x9caec2 } else { 0xf6f7fa }));
+    let outline = rgb(if m.dark { 0x99a9c2 } else { 0x7d8da5 });
+    m.block_mat(b, paint, MAT_WALL);
+    m.face(b.corners(1.), trim, MAT_FLAT);
+    m.outline(b.corners(1.), outline, false);
+    b
+}
+
 fn object(m: &mut Mesh, o: &RoomObject, color: Option<Vec3>) -> Block {
     let o = o.clamped(m.room);
+    if o.kind == ObjectKind::Wall {
+        return interior_wall(m, &o, color);
+    }
     let [x, y, w, d] = [o.x, o.y, o.w, o.d].map(|v| v as f32);
     let top = (m.room.min_ceiling_over_rect(o.x, o.y, o.x + o.w, o.y + o.d) - 0.05).max(0.05);
     let h = o.height().min(top) as f32;
     let b = Block::aligned(vec3(x, y, 0.), vec3(x + w, y + d, h));
     let full = [0., 1.];
-    // A ceiling panel stands on nothing; a TV hangs on the wall.
-    if !matches!(o.kind, ObjectKind::Rug | ObjectKind::Door | ObjectKind::Window | ObjectKind::Tv)
-        && !o.is_ceiling_panel()
+    // A ceiling panel, ceiling soffit, or wall opening stands on nothing; a TV hangs on the wall.
+    if !matches!(o.kind, ObjectKind::Rug | ObjectKind::Door | ObjectKind::Window | ObjectKind::Opening | ObjectKind::Tv)
+        && !o.is_overhead()
     {
         m.shadow(b);
     }
@@ -133,6 +150,57 @@ fn object(m: &mut Mesh, o: &RoomObject, color: Option<Vec3>) -> Block {
             m.block_mat(mat, color.unwrap_or(rgb(0xb8a69d)), MAT_RUG);
             return mat;
         }
+        ObjectKind::DiningTable => {
+            let wood = color.unwrap_or(rgb(0xa3754e));
+            m.block_mat(b.section(full, full, [0.91, 1.]), wood, MAT_WOOD);
+            m.block_mat(b.section([0.06, 0.94], [0.08, 0.92], [0.82, 0.91]), wood * 0.84, MAT_WOOD);
+            for u in [0.06, 0.89] {
+                for v in [0.08, 0.84] {
+                    m.block_mat(b.section([u, u + 0.05], [v, v + 0.08], [0., 0.89]), wood * 0.78, MAT_WOOD);
+                }
+            }
+        }
+        ObjectKind::Chair => {
+            let ch = oriented_block(b, o.facing_steps());
+            let fabric = color.unwrap_or(rgb(0x6d7c91));
+            let leg = rgb(0x5b4432);
+            for u in [0.06, 0.84] {
+                for v in [0.06, 0.84] {
+                    m.block_mat(ch.section([u, u + 0.10], [v, v + 0.10], [0., 0.46]), leg, MAT_WOOD);
+                }
+            }
+            m.block_mat(ch.section([0.02, 0.98], [0.04, 0.98], [0.44, 0.56]), fabric, MAT_FABRIC);
+            m.block_mat(ch.section([0.04, 0.96], [0.02, 0.16], [0.54, 1.]), fabric * 0.94, MAT_FABRIC);
+        }
+        ObjectKind::Bookshelf => {
+            let bs = oriented_block(b, o.facing_steps());
+            let wood = color.unwrap_or(rgb(0x8e6644));
+            let shelves = ((bs.up.length() / 0.36).round() as usize).clamp(2, 7);
+            // Outer shell & solid back panel.
+            m.block_mat(bs.section(full, [0., 0.12], full), wood * 0.78, MAT_WOOD);
+            for u in [[0., 0.06], [0.94, 1.]] {
+                m.block_mat(bs.section(u, full, full), wood, MAT_WOOD);
+            }
+            let palette = [0x4c6f9c, 0x9c4e4e, 0x568265, 0xc2984e, 0x6f5a87, 0x8591a3];
+            for k in 0..=shelves {
+                let z0 = (k as f32 / shelves as f32) * 0.96;
+                m.block_mat(bs.section(full, full, [z0, (z0 + 0.038).min(1.)]), wood * 1.04, MAT_WOOD);
+                if k < shelves {
+                    let bz0 = z0 + 0.038;
+                    let bz1 = ((k + 1) as f32 / shelves as f32) * 0.96 - 0.015;
+                    if bz1 > bz0 + 0.02 {
+                        for j in 0..5 {
+                            let u0 = 0.08 + j as f32 * 0.165;
+                            let u1 = u0 + 0.135;
+                            let top_f = bz0 + (bz1 - bz0) * (0.72 + ((k + j) % 3) as f32 * 0.12);
+                            let col = color.unwrap_or(rgb(palette[(k * 3 + j) % palette.len()]));
+                            m.block_mat(bs.section([u0, u1], [0.18, 0.88], [bz0, top_f]), col, MAT_FABRIC);
+                        }
+                    }
+                }
+            }
+        }
+        ObjectKind::Opening => return Block::aligned(vec3(x, y, 0.), vec3(x + w, y + d, 0.02)),
         ObjectKind::Door => return openings::door(m, &o, b, color),
         ObjectKind::Window => return openings::window(m, &o, color),
         _ => {
@@ -154,21 +222,24 @@ pub(super) fn driver_clearances(sp: &PlannedSpeaker) -> (f64, f64) {
 fn speaker(m: &mut Mesh, sp: &PlannedSpeaker, dir_xy: (f64, f64), tilt_deg: f64, color: Option<Vec3>) -> Block {
     let p = point(sp.pos);
     let f = vec3(dir_xy.0 as f32, dir_xy.1 as f32, 0.).normalize_or(Vec3::Y);
-    let side = vec3(f.y, -f.x, 0.);
+    let right_xy = baffle_right((f.x as f64, f.y as f64));
+    let side = vec3(right_xy.0 as f32, right_xy.1 as f32, 0.);
     let sub = sp.role.is_sub();
     let tilt_rad = if sub { 0. } else { tilt_deg.to_radians() as f32 };
     let (st, ct) = tilt_rad.sin_cos();
     let fwd = f * ct + Vec3::Z * st;
     let up_dir = -f * st + Vec3::Z * ct;
     let d = sp.depth() as f32;
-    let w = if sub { d } else { MAIN_WIDTH_M as f32 };
+    let w = sp.width() as f32;
+    let ax = sp.axis_x() as f32;
     let (below, above) = driver_clearances(sp);
     let height = (below + above) as f32;
     let ceiling = m.room.ceiling_height_at(sp.pos.x, sp.pos.y) as f32;
     let bottom = (p.z - below as f32).clamp(0., (ceiling - height).max(0.));
     let tweeter_z = bottom + below as f32;
+    let cab_pos = p - side * ax;
     let base_center =
-        if sub { p.with_z(bottom) } else { p.with_z(tweeter_z) - fwd * (d * 0.5) - up_dir * below as f32 };
+        if sub { cab_pos.with_z(bottom) } else { cab_pos.with_z(tweeter_z) - fwd * (d * 0.5) - up_dir * below as f32 };
     let support_z = (sp.support_z() as f32).clamp(0., (ceiling - height).max(0.));
     let min_floor = if sp.has_stand() { 0. } else { support_z.min(bottom) };
     let mut b = Block::tilted(base_center, f, tilt_rad, vec3(w, d, height));
@@ -232,8 +303,8 @@ fn speaker(m: &mut Mesh, sp: &PlannedSpeaker, dir_xy: (f64, f64), tilt_deg: f64,
     }
     let c = color.unwrap_or(rgb(0x323b4a));
     m.block_mat(b, c, MAT_CABINET);
-    let mut driver = |t: f32, radius: f32| {
-        let center = b.at(0.5, 1., t);
+    let mut driver = |u: f32, t: f32, radius: f32| {
+        let center = b.at(u, 1., t);
         for (i, (r, shade)) in
             [(1., 0x99a5b1), (0.90, 0x151d27), (0.68, 0x424c5c), (0.35, 0x1c2737)].into_iter().enumerate()
         {
@@ -246,15 +317,20 @@ fn speaker(m: &mut Mesh, sp: &PlannedSpeaker, dir_xy: (f64, f64), tilt_deg: f64,
             );
         }
     };
+    let u_axis = (0.5 + if w > 1e-4 { ax / w } else { 0. }).clamp(0.08, 0.92);
     if sub {
-        driver(0.5, w * 0.39);
+        let t_sub = (below as f32 / height).clamp(0.10, 0.90);
+        driver(u_axis, t_sub, w.min(height) * 0.39);
     } else {
         let t_tw = (below as f32 / height).clamp(0.05, 0.95);
-        driver(t_tw, 0.042);
-        let woofer =
-            if sp.is_tower() { (sp.bass_z() as f32).clamp(bottom + 0.10, tweeter_z - 0.15) } else { tweeter_z - 0.15 };
+        driver(u_axis, t_tw, 0.042_f32.min(w * 0.32));
+        let woofer = if sp.is_tower() {
+            (sp.bass_z() as f32).clamp(bottom + 0.06, (tweeter_z - 0.12).max(bottom + 0.06))
+        } else {
+            (tweeter_z - 0.15).max(bottom + 0.06)
+        };
         let t_wf = ((woofer - bottom) / height).clamp(0.05, 0.95);
-        driver(t_wf, 0.088);
+        driver(u_axis, t_wf, 0.088_f32.min(w * 0.40));
     }
     b
 }

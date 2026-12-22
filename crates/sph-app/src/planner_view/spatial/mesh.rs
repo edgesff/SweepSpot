@@ -196,6 +196,8 @@ pub struct Mesh {
     pub room: RoomDims,
     /// What covers the room's floor; a hard floor unless set.
     pub covering: FloorCovering,
+    /// Whether the UI theme is dark (used to match interior wall paint to the room shell).
+    pub dark: bool,
     pub vertices: Vec<Vertex>,
     pub slices: Vec<Vertex>,
     pub item: Option<usize>,
@@ -207,6 +209,7 @@ impl Mesh {
         Self {
             room,
             covering: FloorCovering::Hard,
+            dark: false,
             projection,
             vertices: Vec::new(),
             slices: Vec::new(),

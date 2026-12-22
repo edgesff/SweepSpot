@@ -161,6 +161,9 @@ pub fn rt_target(volume: f64) -> (f64, f64) {
 }
 
 fn speaker_label(layout: &Layout, idx: usize) -> String {
+    if let Some(custom) = layout.speaker_custom_name(idx) {
+        return custom.to_string();
+    }
     let Some(sp) = layout.speakers.get(idx) else { return "a speaker".into() };
     let same = layout.speakers.iter().filter(|s| s.role == sp.role).count();
     if same > 1 {
@@ -173,8 +176,11 @@ fn speaker_label(layout: &Layout, idx: usize) -> String {
 
 fn object_label(layout: &Layout, k: usize) -> String {
     let Some(o) = layout.objects.get(k) else { return "something".into() };
+    if let Some(custom) = layout.object_custom_name(k) {
+        return custom.to_string();
+    }
     // A treatment piece with a panel type goes by the type's name.
-    let built_in = || if o.is_ceiling_panel() { o.display_name() } else { o.kind.name().to_lowercase() };
+    let built_in = || if o.is_overhead() { o.display_name() } else { o.kind.name().to_lowercase() };
     layout.panel_type_of(o).map_or_else(built_in, |t| t.label())
 }
 
@@ -207,13 +213,19 @@ fn surface_label(layout: &Layout, s: Surface, material: &str) -> String {
         Surface::Ceiling => "ceiling".into(),
         Surface::Object { index, top } => {
             let name = object_label(layout, index);
-            // A ceiling panel is met from below or at its edges.
-            if layout.objects.get(index).is_some_and(|o| o.is_ceiling_panel()) {
+            // A ceiling panel or ceiling soffit is met from below or at its edges.
+            if layout.objects.get(index).is_some_and(|o| o.is_overhead()) {
                 name
             } else if top {
                 format!("{name} top")
             } else if layout.objects.get(index).is_some_and(|o| o.kind == ObjectKind::Tv) {
-                "TV screen".into()
+                if layout.object_custom_name(index).is_some() {
+                    format!("{name} screen")
+                } else {
+                    "TV screen".into()
+                }
+            } else if layout.objects.get(index).is_some_and(|o| o.kind == ObjectKind::Wall) {
+                name
             } else if let Some(wall) = surface_wall(layout, s) {
                 // A panel mounted on a wall is met on its front face: shown with the walls.
                 format!("{name} on the {}", wall.name())

@@ -85,6 +85,8 @@ impl Layout {
             panel_types: Vec::new(),
             floor_covering: crate::floor_covering::FloorCovering::Hard,
             set_aside: Vec::new(),
+            seat_name: String::new(),
+            names: std::collections::BTreeMap::new(),
         };
         layout.clamp_into_room();
         layout
@@ -512,8 +514,8 @@ impl Layout {
                 &seats[..n_seats],
             );
         }
-        let (cx, cy, w, d) = if kind == ObjectKind::Window {
-            self.window_spot()
+        let (cx, cy, w, d) = if matches!(kind, ObjectKind::Window | ObjectKind::Opening) {
+            self.opening_spot(kind)
         } else {
             let (w, d) = self.object_size(kind);
             let (cx, cy) = self.spot_for_object(kind);
@@ -522,8 +524,8 @@ impl Layout {
         let mut o = RoomObject::sized(kind, cx - 0.5 * w, cy - 0.5 * d, w, d);
         let f = self.facing();
         match kind {
-            ObjectKind::Sofa => o.facing = RoomObject::facing_for_dir(f.0, f.1),
-            ObjectKind::TvConsole => o.facing = RoomObject::facing_for_dir(-f.0, -f.1),
+            ObjectKind::Sofa | ObjectKind::Chair => o.facing = RoomObject::facing_for_dir(f.0, f.1),
+            ObjectKind::TvConsole | ObjectKind::Bookshelf => o.facing = RoomObject::facing_for_dir(-f.0, -f.1),
             ObjectKind::Tv => {
                 if let Some(tc) = self.objects.iter().rev().find(|x| !x.disabled && x.kind == ObjectKind::TvConsole) {
                     o = RoomObject::tv_above_console(tc);
@@ -548,9 +550,10 @@ impl Layout {
     /// as the window, or they are all taken, in a left, right or front wall, turned to lie along
     /// it. When no wall is as long as the window, it is narrowed to the longest one. Never in a
     /// bay's panes, which have glass of their own, nor across a bay's opening.
-    pub(super) fn window_spot(&self) -> (f64, f64, f64, f64) {
+    /// Place a new wall window or doorless opening flush on a free wall segment.
+    pub(super) fn opening_spot(&self, kind: ObjectKind) -> (f64, f64, f64, f64) {
         let room = self.room;
-        let (w, d) = self.object_size(ObjectKind::Window);
+        let (w, d) = self.object_size(kind);
         // Back-facing walls first, then left, right and front; of each, the outermost first.
         let order = |s: &WallSegment| match s.side {
             SlopeWall::Back => (0, -s.coord()),

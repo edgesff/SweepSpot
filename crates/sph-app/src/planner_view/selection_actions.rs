@@ -40,6 +40,9 @@ pub(super) fn remove_items(c: &mut Controller, indices: &[usize]) -> bool {
         shift_axis_locks_removed(&mut c.axis_locks, idx);
         c.selection.on_item_removed(idx);
     }
+    if !valid.is_empty() {
+        c.layout.prune_unused_names();
+    }
     !valid.is_empty()
 }
 

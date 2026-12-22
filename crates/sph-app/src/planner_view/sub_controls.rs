@@ -3,7 +3,7 @@
 use super::selection::prepare_cards_update;
 use super::{
     build_selection_card_with_locks, commit_edit, finish_move, prepare_analysis_patch, prepare_full_patch,
-    request_heatmap, schedule_save, speaker_color, speaker_name, with_active, Controller, UiPatch,
+    request_heatmap, schedule_save, speaker_color, with_active, Controller, UiPatch,
 };
 use crate::{AppWindow, Planner, PlannerSubItem};
 use slint::ComponentHandle;
@@ -117,7 +117,13 @@ pub(super) fn build_sub_panel(
         };
         items.push(PlannerSubItem {
             item_index: item_idx as i32,
-            label: speaker_name(&layout.speakers, sp_idx).replace("Subwoofer", "Sub").into(),
+            label: {
+                if let Some(custom) = layout.speaker_custom_name(sp_idx) {
+                    custom.into()
+                } else {
+                    layout.speaker_display_name(sp_idx).replace("Subwoofer", "Sub").into()
+                }
+            },
             summary: summary.into(),
             color: speaker_color(&layout.speakers, sp_idx),
             selected: is_selected(item_idx),

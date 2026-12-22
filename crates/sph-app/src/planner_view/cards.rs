@@ -41,6 +41,8 @@ pub(super) struct SelectionCard {
     /// Speaker stand mount & base elevation ("lift") readout and state.
     pub(super) is_speaker: bool,
     pub(super) mount: mount_controls::SpeakerMountCard,
+    /// Speaker external dimensions, baffle acoustic axis, and cabinet bottom fields (#34).
+    pub(super) specs: super::speaker_card::SpeakerSpecsCard,
     /// Labels and hover tips of the four fields.
     pub(super) labels: [String; 4],
     pub(super) tips: [String; 4],
@@ -84,7 +86,7 @@ pub(super) fn field_labels(depth: bool, seat: bool) -> ([String; 4], [String; 4]
     )
 }
 
-fn sub_field_labels() -> ([String; 4], [String; 4]) {
+pub(super) fn sub_field_labels() -> ([String; 4], [String; 4]) {
     (
         ["FROM LEFT".into(), "FROM FRONT".into(), "DRIVER HEIGHT".into(), "CUBE SIZE".into()],
         [
@@ -134,96 +136,7 @@ pub(super) fn bay_pane_at(walls: &[WallSegment], pos: Point3, dirs: [(f64, f64);
     })
 }
 
-use toe_controls::{cabinet_back_gap, format_sub_facing_label, format_tilt_label, format_toe_label};
-
-struct SpeakerOrientCard {
-    toe_auto: bool,
-    toe_deg: f32,
-    toe_text: String,
-    toe_label: String,
-    tilt_auto: bool,
-    tilt_deg: f32,
-    tilt_min: f32,
-    tilt_max: f32,
-    tilt_text: String,
-    tilt_label: String,
-    sub_facing_auto: bool,
-    sub_facing_label: String,
-}
-
-fn speaker_orient_card(
-    layout: &Layout,
-    sp_idx: usize,
-    sp: &PlannedSpeaker,
-    lines: &mut Vec<String>,
-) -> SpeakerOrientCard {
-    if sp.role.is_sub() {
-        let wall = layout.sub_facing_wall(sp_idx);
-        let auto = sp.sub_facing.is_none();
-        let label = format_sub_facing_label(wall, auto);
-        lines.push(format!("Facing: {label}"));
-        if let Some((face_wall, driver_gap)) = layout.sub_driver_wall_gap(sp_idx) {
-            let free_gap = sph_core::planner::sub_driver_free_gap_m(sp.depth());
-            if driver_gap < free_gap {
-                lines.push(format!(
-                    "Driver baffle ≈ {} from the {} wall (tight — leave ≥ {} or rotate)",
-                    units::len(driver_gap),
-                    wall_name(face_wall),
-                    units::len(free_gap),
-                ));
-            } else {
-                lines.push(format!(
-                    "Driver baffle ≈ {} from the {} wall",
-                    units::len(driver_gap),
-                    wall_name(face_wall)
-                ));
-            }
-        }
-        return SpeakerOrientCard {
-            toe_auto: true,
-            toe_deg: 0.0,
-            toe_text: String::new(),
-            toe_label: String::new(),
-            tilt_auto: true,
-            tilt_deg: 0.0,
-            tilt_min: sph_core::planner::BOOKSHELF_TILT_MIN_DEG as f32,
-            tilt_max: sph_core::planner::BOOKSHELF_TILT_MAX_DEG as f32,
-            tilt_text: String::new(),
-            tilt_label: String::new(),
-            sub_facing_auto: auto,
-            sub_facing_label: label,
-        };
-    }
-    let toe_auto = sp.clamped_toe_deg().is_none();
-    let toe_eff = layout.speaker_toe_deg(sp_idx);
-    let toe_slider = toe_eff.clamp(TOE_MIN_DEG, TOE_MAX_DEG).round();
-    let toe_label = format_toe_label(toe_eff, toe_auto);
-    lines.push(format!("Toe: {toe_label}"));
-    let toe_text = if toe_slider.abs() < 0.5 { "0".to_string() } else { format!("{toe_slider:.0}") };
-
-    let (tilt_lo, tilt_hi) = sp.tilt_range();
-    let tilt_auto = sp.clamped_tilt_deg().is_none();
-    let tilt_eff = layout.speaker_tilt_deg(sp_idx);
-    let tilt_slider = tilt_eff.clamp(tilt_lo, tilt_hi).round();
-    let tilt_label = format_tilt_label(tilt_eff, tilt_auto);
-    lines.push(format!("Tilt: {tilt_label}"));
-    let tilt_text = if tilt_slider.abs() < 0.5 { "0".to_string() } else { format!("{tilt_slider:.0}") };
-
-    SpeakerOrientCard {
-        toe_auto,
-        toe_deg: toe_slider as f32,
-        toe_text,
-        toe_label,
-        tilt_auto,
-        tilt_deg: tilt_slider as f32,
-        tilt_min: tilt_lo as f32,
-        tilt_max: tilt_hi as f32,
-        tilt_text,
-        tilt_label,
-        sub_facing_auto: true,
-        sub_facing_label: String::new(),
-    }
-}
+use super::speaker_card::build_speaker_card;
 
 #[cfg(test)]
 pub(super) fn build_selection_card(layout: &Layout, analysis: &Analysis, selected: Option<usize>) -> SelectionCard {
@@ -289,19 +202,20 @@ fn build_seat_card(layout: &Layout, lock_x: bool, lock_y: bool) -> SelectionCard
         detail.push('\n');
         detail.push_str(&note);
     }
-    let (title, reference) = if layout.seat_style.is_head() {
+    let (default_title, reference) = if layout.seat_style.is_head() {
         (
-                "Head position",
-                "Distances are to your ears (centre of the head marker, where the microphone goes). Can sit at or over a desk whose top is below ear height.",
-            )
+            "Head position",
+            "Distances are to your ears (centre of the head marker, where the microphone goes). Can sit at or over a desk whose top is below ear height.",
+        )
     } else {
         (
-                "Listening seat",
-                "Distances are to your ears: the middle seat's head position, where the microphone goes (not the chair back).",
-            )
+            "Listening seat",
+            "Distances are to your ears: the middle seat's head position, where the microphone goes (not the chair back).",
+        )
     };
+    let title = layout.seat_custom_name().map(str::to_string).unwrap_or_else(|| default_title.to_string());
     SelectionCard {
-        title: title.to_string(),
+        title,
         detail,
         removable: false,
         reference: reference.to_string(),
@@ -320,64 +234,80 @@ fn build_seat_card(layout: &Layout, lock_x: bool, lock_y: bool) -> SelectionCard
     }
 }
 
+fn object_what_text(layout: &Layout, o: &RoomObject, mounted: Option<&sph_core::mounting::Mounting>) -> String {
+    if o.disabled {
+        return "Disabled: ignored by Auto-place, heatmaps, modal bass and 3D acoustics. Toggle back on anytime to compare."
+            .to_string();
+    }
+    if let Some(m) = mounted {
+        return bass_panel::treatment_note(layout, o, m.gap);
+    }
+    match o.kind {
+        ObjectKind::Rug if layout.floor_covering.treats_floor_reflection() => {
+            "Speakers and the seat can stand on it. The carpet under it already softens the floor reflections (the \
+             round dots) in the mids and treble as a rug does, so the rug adds next to nothing there; the bass \
+             doesn't change."
+        }
+        ObjectKind::Rug => {
+            "Speakers and the seat can stand on it. Where it lies under a floor reflection (the round dots) it softens \
+             the mids and treble; the bass doesn't change. For a wall-to-wall carpeted room, set Room → Floor instead."
+        }
+        ObjectKind::Sofa => "The seat can be on it; Auto-place keeps the speakers off it.",
+        ObjectKind::Door if sph_core::openings::standing_wall(layout.room, o).is_none() => {
+            "Not against a wall, so it is not a doorway: for that its whole width must be flush with one \
+             stretch of wall. Auto-place keeps the speakers and the seat off it. Double-click to open or close."
+        }
+        ObjectKind::Door => "Auto-place keeps the speakers and the seat off it. Double-click to open or close.",
+        ObjectKind::Opening => match sph_core::openings::wall_opening_wall(layout.room, o) {
+            Some(_) => {
+                "Open pass-through to another room (no door installed): rays escape through the opening with \
+                 no swing zone or door leaf. Speakers and the seat can stand near it."
+            }
+            None => "Not against a wall, so it has no effect. Drag it flush to a wall (Rotate 90° for a side wall).",
+        },
+        ObjectKind::Window => match sph_core::openings::window_wall(layout.room, o) {
+            Some(_) => {
+                "Glass flexes and soaks up some bass (single glazing more than double); closed drapes soak up the \
+                 mids and treble. Speakers and the seat can stand in front of it. Double-click to open or close drapes."
+            }
+            None => "Not against a wall, so it has no effect. Drag it flush to a wall (Rotate 90° for a side wall).",
+        },
+        ObjectKind::Desk | ObjectKind::DiningTable => {
+            if layout.seat_style.is_head() && layout.seat.z > o.height() {
+                "Head position can sit over it (ears are above the top); lifted or desktop speakers can sit on top, while floor-standing speakers stay off it."
+            } else if layout.seat_style.is_head() {
+                "Auto-place keeps floor-standing speakers and head off it (top is at or above ear height); desktop or lifted speakers can sit on top."
+            } else {
+                "Auto-place keeps floor-standing speakers and the seat off it. Lifted or desktop speakers can sit on top; switch Listening location to Head position to sit over it."
+            }
+        }
+        ObjectKind::Chair => "The seat can be on it; Auto-place keeps the speakers off it.",
+        ObjectKind::Bookshelf => {
+            "Open loaded bookshelf: scatters mids and treble more than a smooth cabinet. Speakers can sit on top."
+        }
+        ObjectKind::Cabinet => {
+            "Auto-place keeps floor-standing speakers and the seat off it; lifted or stand-disabled speakers can sit on top."
+        }
+        ObjectKind::TvConsole => {
+            "Low media console. Auto-place keeps floor-standing speakers and the seat off it; lifted or stand-disabled speakers can sit on top."
+        }
+        ObjectKind::Tv => {
+            "Hard flat glass/acrylic screen at ear height: reflects mid and high frequencies strongly like a door leaf or pane of glass."
+        }
+        ObjectKind::Wall => {
+            "Interior partition wall: blocks sound and reflects early reflections. Full floor-to-ceiling height by default (enter a lower Height for a half-wall). Rotate 90° to flip orientation. Low-frequency bass modes still use the outer room shape."
+        }
+        _ => "Auto-place keeps the speakers and the seat off it.",
+    }
+    .to_string()
+}
+
 fn build_object_card(layout: &Layout, k: usize, lock_x: bool, lock_y: bool) -> SelectionCard {
     let room = layout.room;
     let o = layout.objects[k];
     // Where a treatment piece is mounted, worked out once for the texts below.
     let mounted = o.kind.is_treatment().then(|| sph_core::mounting::mounting(room, &o));
-    let what = if o.disabled {
-        "Disabled: ignored by Auto-place, heatmaps, modal bass and 3D acoustics. Toggle back on anytime to compare."
-            .to_string()
-    } else if let Some(m) = &mounted {
-        bass_panel::treatment_note(layout, &o, m.gap)
-    } else {
-        match o.kind {
-                ObjectKind::Rug if layout.floor_covering.treats_floor_reflection() => {
-                    "Speakers and the seat can stand on it. The carpet under it already softens the floor reflections (the \
-                     round dots) in the mids and treble as a rug does, so the rug adds next to nothing there; the bass \
-                     doesn't change."
-                }
-                ObjectKind::Rug => {
-                    "Speakers and the seat can stand on it. Where it lies under a floor reflection (the round dots) it softens \
-                     the mids and treble; the bass doesn't change. For a wall-to-wall carpeted room, set Room → Floor instead."
-                }
-                ObjectKind::Sofa => "The seat can be on it; Auto-place keeps the speakers off it.",
-                ObjectKind::Door if sph_core::openings::standing_wall(layout.room, &o).is_none() => {
-                    "Not against a wall, so it is not a doorway: for that its whole width must be flush with one \
-                     stretch of wall. Auto-place keeps the speakers and the seat off it. Double-click to open or close."
-                }
-                ObjectKind::Door => {
-                    "Auto-place keeps the speakers and the seat off it. Double-click to open or close."
-                }
-                ObjectKind::Window => match sph_core::openings::window_wall(layout.room, &o) {
-                    Some(_) => {
-                        "Glass flexes and soaks up some bass (single glazing more than double); closed drapes soak up the \
-                         mids and treble. Speakers and the seat can stand in front of it. Double-click to open or close drapes."
-                    }
-                    None => "Not against a wall, so it has no effect. Drag it flush to a wall (Rotate 90° for a side wall).",
-                },
-                ObjectKind::Desk => {
-                    if layout.seat_style.is_head() && layout.seat.z > o.height() {
-                        "Head position can sit over it (ears are above the desk top); lifted or desktop speakers can sit on top, while floor-standing speakers stay off it."
-                    } else if layout.seat_style.is_head() {
-                        "Auto-place keeps floor-standing speakers and head off it (desk top is at or above ear height); desktop or lifted speakers can sit on top."
-                    } else {
-                        "Auto-place keeps floor-standing speakers and the seat off it. Lifted or desktop speakers can sit on top; switch Listening location to Head position to sit over it."
-                    }
-                }
-                ObjectKind::Cabinet => {
-                    "Auto-place keeps floor-standing speakers and the seat off it; lifted or stand-disabled speakers can sit on top."
-                }
-                ObjectKind::TvConsole => {
-                    "Low media console. Auto-place keeps floor-standing speakers and the seat off it; lifted or stand-disabled speakers can sit on top."
-                }
-                ObjectKind::Tv => {
-                    "Hard flat glass/acrylic screen at ear height: reflects mid and high frequencies strongly like a door leaf or pane of glass."
-                }
-                _ => "Auto-place keeps the speakers and the seat off it.",
-            }
-            .to_string()
-    };
+    let what = object_what_text(layout, &o, mounted.as_ref());
     let size = if o.kind == ObjectKind::Window {
         // The glass: its width along the wall and how far it runs up the wall.
         let (z0, z1) = sph_core::openings::window_z(layout.room, &o);
@@ -388,9 +318,32 @@ fn build_object_card(layout: &Layout, k: usize, lock_x: bool, lock_y: bool) -> S
             units::len(z0),
             units::len(z1)
         )
+    } else if o.kind == ObjectKind::Opening {
+        let top = sph_core::openings::opening_top(layout.room, &o.clamped(layout.room));
+        format!("{} wide, {} tall (floor to {})", units::len(o.w.max(o.d)), units::len(top), units::len(top))
     } else if o.is_ceiling_panel() {
         // Its face seen from below, and how thick it is.
         format!("{} × {}, {} thick", units::len(o.w), units::len(o.d), o.thickness_text())
+    } else if o.is_ceiling_soffit() {
+        let (lo, hi) = mounted.as_ref().map_or_else(|| sph_core::treatment::treatment_box(room, &o), |m| m.panel);
+        format!(
+            "{} × {} × {} drop (from {} to {} above the floor)",
+            units::len(o.w),
+            units::len(o.d),
+            units::len(hi[2] - lo[2]),
+            units::len(lo[2]),
+            units::len(hi[2])
+        )
+    } else if o.is_vertical_soffit() {
+        let (lo, hi) = mounted.as_ref().map_or_else(|| sph_core::treatment::treatment_box(room, &o), |m| m.panel);
+        format!(
+            "{} × {} × {} tall (from {} to {} above the floor)",
+            units::len(o.w),
+            units::len(o.d),
+            units::len(hi[2] - lo[2]),
+            units::len(lo[2]),
+            units::len(hi[2])
+        )
     } else if o.kind == ObjectKind::Tv {
         let (z0, z1) = o.tv_z(layout.room);
         format!(
@@ -400,6 +353,11 @@ fn build_object_card(layout: &Layout, k: usize, lock_x: bool, lock_y: bool) -> S
             units::len(z0),
             units::len(z1)
         )
+    } else if o.kind == ObjectKind::Wall {
+        let h = o.wall_height(room);
+        let ceil = room.min_ceiling_over_rect(o.x, o.y, o.x + o.w, o.y + o.d);
+        let kind_note = if o.h <= 0.0 || (h - ceil).abs() < 1e-3 { "full height" } else { "half-wall" };
+        format!("{} × {} × {} high ({kind_note})", units::len(o.w), units::len(o.d), units::len(h))
     } else if o.kind.has_height() {
         format!("{} × {} × {} high", units::len(o.w), units::len(o.d), units::len(shown_height(layout.room, &o)))
     } else {
@@ -431,7 +389,10 @@ fn build_object_card(layout: &Layout, k: usize, lock_x: bool, lock_y: bool) -> S
     };
     let (mx, my, ..) = main_frame(room);
     SelectionCard {
-            title: if o.disabled { format!("{} (disabled)", o.display_name()) } else { o.display_name() },
+            title: {
+                let n = layout.object_display_name(k);
+                if o.disabled { format!("{n} (disabled)") } else { n }
+            },
             detail: format!(
                 "{size} · {} from the left wall, {} from the front wall\n{what}{soaks}",
                 units::len(o.x - mx),
@@ -474,122 +435,4 @@ fn build_object_card(layout: &Layout, k: usize, lock_x: bool, lock_y: bool) -> S
             can_center_y: true,
             ..SelectionCard::default()
         }
-}
-
-fn build_speaker_card(
-    layout: &Layout,
-    analysis: &Analysis,
-    sp_idx: usize,
-    mirror_lock: bool,
-    lock_x: bool,
-    lock_y: bool,
-) -> SelectionCard {
-    let room = layout.room;
-    let Some(sp) = layout.speakers.get(sp_idx) else {
-        return SelectionCard::default();
-    };
-    let title = speaker_name(&layout.speakers, sp_idx);
-    let (mx, my, mw, _) = main_frame(room);
-    let (spx, spy) = (sp.pos.x - mx, sp.pos.y - my);
-    let (side_d, side_name) = if spx <= mw - spx { (spx, "left") } else { (mw - spx, "right") };
-    let dist_seat = sp.pos.dist(&layout.seat);
-    let mut lines = vec![
-        format!("{} from the front wall · {} from the {side_name} wall", units::len(spy), units::len(side_d)),
-        format!("{} to your ears", units::len(dist_seat)),
-    ];
-    if let Some(note) = inner_wall_note(room, sp.pos.x, sp.pos.y) {
-        lines.push(note);
-    }
-    let orient = speaker_orient_card(layout, sp_idx, sp, &mut lines);
-    let mount = mount_controls::speaker_mount_card(layout, sp_idx, sp, &mut lines);
-    if let Some((gap, wall)) = cabinet_back_gap(layout, sp_idx) {
-        lines.push(format!("Back of the cabinet ≈ {} from the {wall}", units::len(gap.max(0.0))));
-    }
-    if !room.is_flat() {
-        lines.push(format!("Ceiling above: {}", units::len(room.ceiling_height_at(sp.pos.x, sp.pos.y))));
-    }
-    if let Some(b) = analysis.boundaries.iter().find(|b| b.speaker == sp_idx) {
-        let (gx, gy) = room.ceiling_gradient_at(sp.pos.x, sp.pos.y);
-        let floor = if gx * gx + gy * gy < 1e-4 && sp.bass_z() > room.ceiling_clearance(sp.bass_pos()) {
-            "ceiling"
-        } else {
-            "floor"
-        };
-        // A bay's pane is named as the bay, not as the wall it mostly faces.
-        let walls = if room.has_any_bay() { room.wall_segments() } else { Vec::new() };
-        let surface = |(wall, dist): (Wall, f64), dirs: [(f64, f64); 2]| {
-            if bay_pane_at(&walls, sp.pos, dirs, dist) {
-                "bay window".to_string()
-            } else {
-                format!("{} wall", wall_name(wall))
-            }
-        };
-        lines.push(format!(
-            "Boundary dip {:.0} dB at {:.0} Hz ({} {}, {} {}, {floor} {}) · floor bounce ≈ {:.0} Hz",
-            b.dip_db,
-            b.dip_hz,
-            surface(b.end, [(0.0, -1.0), (0.0, 1.0)]),
-            units::len(b.end.1),
-            surface(b.side, [(-1.0, 0.0), (1.0, 0.0)]),
-            units::len(b.side.1),
-            units::len(b.floor_m),
-            b.floor_hz
-        ));
-    }
-    let reference = if sp.role.is_sub() {
-        "Distances are to the centre of the subwoofer. It is modelled as a cube (Cube size = width, depth, and height); \
-         Driver height is the driver's centre (= Lift + ½ Cube size)."
-            .to_string()
-    } else if sp.is_tower() {
-        "Distances are to the middle of the front panel (the baffle); height is the tweeter's. The bass comes from \
-         the woofers lower down."
-            .to_string()
-    } else {
-        "Distances are to the middle of the front panel (the baffle, where the drivers are); height is the tweeter's."
-            .to_string()
-    };
-    let mirrored_locked = mirror_lock && layout.mirror_of(sp_idx).is_some();
-    let maxis = layout.mirror_axis();
-    let lr_facing = maxis.0.abs() > maxis.1.abs();
-    let (labels, tips) = if sp.role.is_sub() { sub_field_labels() } else { field_labels(true, false) };
-    SelectionCard {
-        title,
-        detail: lines.join("\n"),
-        removable: true,
-        reference,
-        pinned: sp.pinned,
-        x: units::field(spx),
-        y: units::field(spy),
-        z: units::field(sp.pos.z),
-        depth: units::field(sp.depth()),
-        head_dist: units::field(dist_seat),
-        kind_editable: !sp.role.is_sub(),
-        tower: sp.is_tower(),
-        woofer: if sp.is_tower() { units::field(sp.bass_z()) } else { String::new() },
-        toe_auto: orient.toe_auto,
-        toe_deg: orient.toe_deg,
-        toe_text: orient.toe_text,
-        toe_label: orient.toe_label,
-        tilt_auto: orient.tilt_auto,
-        tilt_deg: orient.tilt_deg,
-        tilt_min: orient.tilt_min,
-        tilt_max: orient.tilt_max,
-        tilt_text: orient.tilt_text,
-        tilt_label: orient.tilt_label,
-        sub_facing_auto: orient.sub_facing_auto,
-        sub_facing_label: orient.sub_facing_label,
-        is_speaker: true,
-        mount,
-        labels,
-        tips,
-        pinnable: true,
-        height: String::new(),
-        disableable: sp.role.is_sub(),
-        disabled: sp.disabled,
-        rotatable: sp.role.is_sub(),
-        lock_x,
-        lock_y,
-        can_center_x: !mirrored_locked || lr_facing,
-        can_center_y: !mirrored_locked || !lr_facing,
-    }
 }

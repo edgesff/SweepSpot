@@ -338,6 +338,7 @@ impl Scene {
         };
         let mut mesh = Mesh::new(l.room, projection);
         mesh.covering = l.floor_covering;
+        mesh.dark = self.dark;
         interior::shell(&mut mesh, &l.objects, self.dark, self.side_slice);
         interior::populate(&mut mesh, l, &self.selected);
         if self.mode == 1 && (self.slice_z.is_some() || self.slice_x.is_some()) {
@@ -392,9 +393,11 @@ impl Scene {
                 mesh.dot(p, 4.2, color);
             }
             tag(via, if self.layer == 2 { 18. } else { -18. }, -1, format!("+{:.1} ms", r.delay_ms), 0xb74d0b);
-            let name = speaker_name(&l.speakers, r.speaker);
+            let name = l.speaker_display_name(r.speaker);
             let surface = acoustics::describe_surface(l, r);
-            v.set_path_title(format!("{name} → {surface} → Seat     {:+.1} dB at 2 kHz", r.level_db[4]).into());
+            v.set_path_title(
+                format!("{name} → {surface} → {}     {:+.1} dB at 2 kHz", l.seat_display_name(), r.level_db[4]).into(),
+            );
             let status = if self.blocked { "Direct path obstructed" } else { "Direct path clear" };
             v.set_path_detail(format!("{status}   ·   Bounce   {}", coords(r.point)).into());
         } else {
@@ -405,7 +408,11 @@ impl Scene {
             v.set_path_detail("".into());
         }
         let color = |idx| if self.selected.contains(&idx) { 0x1d63cb } else { 0x34445b };
-        tag(seat, -22., 0, "Seat".into(), color(0));
+        let seat_tag = l
+            .seat_custom_name()
+            .map(|n| sph_core::planner::truncate_label(n, 14))
+            .unwrap_or_else(|| "Seat".to_string());
+        tag(seat, -22., 0, seat_tag, color(0));
         let mut speakers: Vec<_> = l.speakers.iter().enumerate().collect();
         speakers.sort_by_key(|(i, _)| {
             (!self.selected.contains(&(i + 1)), self.ray.as_ref().is_none_or(|r| r.speaker != *i))
@@ -415,7 +422,7 @@ impl Scene {
                 point(s.pos),
                 -25.,
                 (i + 1) as i32,
-                super::items::speaker_label(&l.speakers, i),
+                l.speaker_short_label(i),
                 if s.disabled { 0x737781 } else { color(i + 1) },
             );
         }

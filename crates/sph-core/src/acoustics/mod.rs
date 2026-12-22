@@ -208,6 +208,14 @@ pub const BED: Material = Material { name: "Bed", alpha: [0.35, 0.50, 0.65, 0.70
 pub const SOFA: Material = Material { name: "Sofa", alpha: [0.30, 0.45, 0.60, 0.65, 0.65, 0.60], scattering: 0.30 };
 /// A wooden desk or table top.
 pub const DESK: Material = Material { name: "Desk", alpha: [0.15, 0.11, 0.10, 0.07, 0.06, 0.07], scattering: 0.10 };
+/// A wooden dining table top (open underneath, slight scattering from apron and legs).
+pub const DINING_TABLE: Material =
+    Material { name: "Dining table", alpha: [0.15, 0.11, 0.10, 0.08, 0.07, 0.08], scattering: 0.15 };
+/// An upholstered or dining chair.
+pub const CHAIR: Material = Material { name: "Chair", alpha: [0.20, 0.30, 0.40, 0.45, 0.45, 0.40], scattering: 0.25 };
+/// An open bookshelf loaded with books (stronger mid/treble scattering than a smooth cabinet).
+pub const BOOKSHELF: Material =
+    Material { name: "Bookshelf", alpha: [0.18, 0.22, 0.25, 0.24, 0.22, 0.20], scattering: 0.55 };
 /// A cabinet, bookcase or wardrobe: wood, with books and shelves that scatter.
 pub const CABINET: Material =
     Material { name: "Cabinet", alpha: [0.18, 0.14, 0.10, 0.09, 0.09, 0.09], scattering: 0.40 };
@@ -225,12 +233,16 @@ pub fn object_material(kind: ObjectKind) -> Option<&'static Material> {
     match kind {
         ObjectKind::Bed => Some(&BED),
         ObjectKind::Desk => Some(&DESK),
+        ObjectKind::DiningTable => Some(&DINING_TABLE),
+        ObjectKind::Chair => Some(&CHAIR),
+        ObjectKind::Bookshelf => Some(&BOOKSHELF),
+        ObjectKind::Wall => Some(&WALLS),
         ObjectKind::Cabinet => Some(&CABINET),
         ObjectKind::TvConsole => Some(&TV_CONSOLE),
         ObjectKind::Tv => Some(&TV),
         ObjectKind::Sofa => Some(&SOFA),
         ObjectKind::Rug => Some(&RUG),
-        ObjectKind::Door | ObjectKind::Window => None,
+        ObjectKind::Door | ObjectKind::Window | ObjectKind::Opening => None,
         ObjectKind::Soffit | ObjectKind::Panel5 | ObjectKind::Panel10 | ObjectKind::Panel15 => unreachable!(),
     }
 }
@@ -305,6 +317,13 @@ pub fn object_absorption_on(
     if o.kind.is_treatment() {
         return treatment_absorption_on(room, o, types, floor, &crate::mounting::mounting(room, o));
     }
+    if o.kind == ObjectKind::Wall {
+        let (lo, hi) = obstacle_box(room, o)?;
+        let (exp, cov) = crate::treatment::exposed_and_covered_areas(room, lo, hi);
+        let floor_cover = (hi[0] - lo[0]).max(0.0) * (hi[1] - lo[1]).max(0.0);
+        let fa = floor.material().alpha;
+        return Some(std::array::from_fn(|b| (exp - cov) * WALLS.alpha[b] - floor_cover * fa[b]));
+    }
     furniture_absorption(o, floor)
 }
 
@@ -351,7 +370,7 @@ fn furniture_absorption(o: &RoomObject, floor: FloorCovering) -> Option<Bands> {
     let h = o.height();
     Some(std::array::from_fn(|b| match o.kind {
         ObjectKind::Rug => w * d * (mat.alpha[b] - floor_alpha[b]),
-        ObjectKind::Desk => (2.0 * w * d + 2.0 * DESK_TOP_M * (w + d)) * mat.alpha[b],
+        ObjectKind::Desk | ObjectKind::DiningTable => (2.0 * w * d + 2.0 * DESK_TOP_M * (w + d)) * mat.alpha[b],
         ObjectKind::Tv => {
             let raw_lo = o.mount_z.filter(|v| v.is_finite()).unwrap_or(crate::planner::TV_BOTTOM_M);
             let lo = raw_lo.clamp(0.0, (h - crate::planner::MIN_TV_HEIGHT_M).max(0.0));
@@ -520,7 +539,7 @@ pub(crate) fn obstacle_box(room: RoomDims, o: &RoomObject) -> Option<([f64; 3], 
     if o.kind == ObjectKind::Door {
         return crate::openings::door_leaf_box(room, o);
     }
-    if o.disabled || matches!(o.kind, ObjectKind::Rug | ObjectKind::Window) {
+    if o.disabled || matches!(o.kind, ObjectKind::Rug | ObjectKind::Window | ObjectKind::Opening) {
         return None;
     }
     if o.kind.is_treatment() {
@@ -533,10 +552,13 @@ pub(crate) fn obstacle_box(room: RoomDims, o: &RoomObject) -> Option<([f64; 3], 
         let (lo_z, hi_z) = o.tv_z(room);
         return Some(([o.x, o.y, lo_z], [o.x + o.w, o.y + o.d, hi_z]));
     }
+    if o.kind == ObjectKind::Wall {
+        return Some(([o.x, o.y, 0.0], [o.x + o.w, o.y + o.d, o.wall_height(room)]));
+    }
     let max_h = room.min_ceiling_over_rect(o.x, o.y, o.x + o.w, o.y + o.d);
     let h = o.height().min((max_h - 0.05).max(0.05));
     let lo_z = match o.kind {
-        ObjectKind::Desk => (h - DESK_TOP_M).max(0.0),
+        ObjectKind::Desk | ObjectKind::DiningTable => (h - DESK_TOP_M).max(0.0),
         _ => 0.0,
     };
     Some(([o.x, o.y, lo_z], [o.x + o.w, o.y + o.d, h]))

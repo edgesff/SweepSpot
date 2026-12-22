@@ -253,14 +253,49 @@ pub fn doorway_box(room: RoomDims, o: &RoomObject) -> Option<([f64; 3], [f64; 3]
     Some(wall_patch(&c, wall, 0.0, door_top(room, &c)))
 }
 
-/// Whether `(x, y, z)` on `wall` lies in the doorway of an open door in `objects`: there is no
-/// wall there to reflect from.
+/// Top of a wall opening (`ObjectKind::Opening`) over the clamped opening `c`: its configured
+/// height (default [`DOOR_HEIGHT_M`]), allowed up to the ceiling over it.
+pub fn opening_top(room: RoomDims, c: &RoomObject) -> f64 {
+    c.height().min(room.min_ceiling_over_rect(c.x, c.y, c.x + c.w, c.y + c.d)).max(0.1)
+}
+
+/// The wall a doorless wall opening is in, if active and flush with one ([`near_walls`]): the
+/// front or back wall when it is wider than deep, a side wall otherwise.
+pub fn wall_opening_wall(room: RoomDims, o: &RoomObject) -> Option<Wall> {
+    if o.kind != ObjectKind::Opening || o.disabled {
+        return None;
+    }
+    let (side, end) = near_walls(room, o);
+    let c = o.clamped(room);
+    if c.w >= c.d {
+        end
+    } else {
+        side
+    }
+}
+
+/// 3D box `(lo, hi)` of a doorless wall opening on its wall, or `None` if off a wall or disabled.
+pub fn wall_opening_box(room: RoomDims, o: &RoomObject) -> Option<([f64; 3], [f64; 3])> {
+    let wall = wall_opening_wall(room, o)?;
+    let c = o.clamped(room);
+    Some(wall_patch(&c, wall, 0.0, opening_top(room, &c)))
+}
+
+/// Whether `(x, y, z)` on `wall` lies in an open doorway or active wall opening in `objects`:
+/// there is no wall there to reflect from.
 pub fn in_open_doorway(room: RoomDims, objects: &[RoomObject], wall: Wall, x: f64, y: f64, z: f64) -> bool {
-    // The doorway patch starts at the door's edge, which may be up to `WALL_FLUSH_M` off the wall.
+    // The doorway patch starts at the opening's edge, which may be up to `WALL_FLUSH_M` off the wall.
     const EPS: f64 = WALL_FLUSH_M + 0.005;
-    objects.iter().filter(|o| o.open && door_wall(room, o) == Some(wall)).filter_map(|o| doorway_box(room, o)).any(
-        |(lo, hi)| [x, y, z].iter().zip(lo.iter().zip(hi.iter())).all(|(&p, (&a, &b))| p >= a - EPS && p <= b + EPS),
-    )
+    objects
+        .iter()
+        .filter_map(|o| match o.kind {
+            ObjectKind::Door if o.open && door_wall(room, o) == Some(wall) => doorway_box(room, o),
+            ObjectKind::Opening if wall_opening_wall(room, o) == Some(wall) => wall_opening_box(room, o),
+            _ => None,
+        })
+        .any(|(lo, hi)| {
+            [x, y, z].iter().zip(lo.iter().zip(hi.iter())).all(|(&p, (&a, &b))| p >= a - EPS && p <= b + EPS)
+        })
 }
 
 /// The material of a door's doorway: the leaf, or an opening.
@@ -330,6 +365,7 @@ pub fn window_box(room: RoomDims, o: &RoomObject) -> Option<([f64; 3], [f64; 3])
 pub fn opening_box(room: RoomDims, o: &RoomObject) -> Option<([f64; 3], [f64; 3])> {
     match o.kind {
         ObjectKind::Door => doorway_box(room, o),
+        ObjectKind::Opening => wall_opening_box(room, o),
         ObjectKind::Window => window_box(room, o),
         _ => None,
     }
@@ -345,6 +381,7 @@ pub fn opening_lf_alpha(o: &RoomObject, f_hz: f64) -> f64 {
 pub fn opening_material(o: &RoomObject) -> Option<&'static Material> {
     match o.kind {
         ObjectKind::Door => Some(door_material(o)),
+        ObjectKind::Opening => Some(&OPEN_DOORWAY),
         ObjectKind::Window => Some(window_material(&o.window)),
         _ => None,
     }
@@ -384,9 +421,12 @@ pub fn opening_absorption(room: RoomDims, o: &RoomObject) -> Option<Bands> {
     Some(std::array::from_fn(|b| area * (mat.alpha[b] - WALLS.alpha[b])))
 }
 
-/// Whether any active, wall-mounted door in `objects` stands open.
+/// Whether any active, wall-mounted door in `objects` stands open or any wall opening is active.
 pub fn any_open_door(room: RoomDims, objects: &[RoomObject]) -> bool {
-    objects.iter().any(|o| o.open && door_wall(room, o).is_some())
+    objects.iter().any(|o| {
+        (o.kind == ObjectKind::Door && o.open && door_wall(room, o).is_some())
+            || (o.kind == ObjectKind::Opening && wall_opening_wall(room, o).is_some())
+    })
 }
 
 #[cfg(test)]
