@@ -41,7 +41,7 @@ jobs:
             asset: sweepspot-windows-x64.exe
           - os: ubuntu-24.04
             asset: sweepspot-linux-x64.tar.gz
-          - os: macos-latest
+          - os: macos-15
             asset: sweepspot-macos-arm64.tar.gz
     runs-on: ${{ matrix.os }}
     steps:
