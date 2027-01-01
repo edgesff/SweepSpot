@@ -98,6 +98,47 @@ thread_local! {
     pub(super) static RAY_ENDS: std::cell::RefCell<Vec<(u32, f64)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// One path per ray for all the bands, although each band scatters a share of its own.
+///
+/// `0` holds, per band, how much more often a ray whose scattering followed that band's values
+/// alone would have taken the path so far than this ray would: what the band's energy counts by.
+/// The mean over the bands is 1 along the whole path, so no band ever counts more than [`NB`]
+/// times. (Weights from a chance that did not look at the path so far would multiply from
+/// bounce to bounce without a limit, and the late decay would get noisy.)
+///
+/// That a random number decides between a mirrored and a scattered direction is a known method
+/// (T. J. Cox, P. D'Antonio, *Acoustic Absorbers and Diffusers*, 2nd ed., 2009, p. 409). The weights are our own, not from
+/// the literature: on average each band keeps exactly the share its value says.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PathWeights(pub(super) Bands);
+
+impl PathWeights {
+    pub(super) fn new() -> Self {
+        Self(flat(1.0))
+    }
+
+    /// The chance that the ray is scattered at a surface with `scattering`: the mean of the
+    /// bands' values, each counted by its weight. A surface with one value for every band has
+    /// exactly that chance.
+    pub(super) fn chance(&self, scattering: &Bands) -> f64 {
+        if scattering.iter().all(|&s| s == scattering[0]) {
+            return scattering[0];
+        }
+        let (sum, total) = scattering.iter().zip(&self.0).fold((0.0, 0.0), |(s, t), (&v, &w)| (s + v * w, t + w));
+        sum / total
+    }
+
+    /// The ray was scattered (or not) at that surface, where the chance of it was `p`: the factor
+    /// for each band's energy, exactly 1 where every band has the same value.
+    pub(super) fn step(&mut self, scattering: &Bands, p: f64, scattered: bool) -> Bands {
+        let factor = scattering.map(|s| if scattered { s / p } else { (1.0 - s) / (1.0 - p) });
+        for (w, f) in self.0.iter_mut().zip(&factor) {
+            *w *= f;
+        }
+        factor
+    }
+}
+
 /// Ray-trace one source: the reflected energy reaching the receiver, per 1 ms bin and band, in
 /// intensity per unit source power (so the direct sound is g/(4πd²)).
 ///
@@ -137,6 +178,7 @@ pub(super) fn trace(
         const MAX_BOUNCE_ORDER: u32 = 2_000;
         let e0 = e;
         let (mut pos, mut dir, mut travelled, mut order) = (src, d0, 0.0, 0u32);
+        let mut weights = PathWeights::new();
         loop {
             if order >= MAX_BOUNCE_ORDER {
                 break;
@@ -183,7 +225,12 @@ pub(super) fn trace(
             if !alive {
                 break;
             }
-            if rng.uniform() < mat.scattering {
+            let p = weights.chance(&mat.scattering);
+            let scattered = rng.uniform() < p;
+            for (e, f) in e.iter_mut().zip(weights.step(&mat.scattering, p, scattered)) {
+                *e *= f;
+            }
+            if scattered {
                 // Lambert: cosine-weighted about `normal`.
                 let (u1, u2) = (rng.uniform(), rng.uniform());
                 let (r, phi) = (u1.sqrt(), 2.0 * PI * u2);
@@ -243,7 +290,7 @@ pub(super) fn first_reflections(
         for b in 0..NB {
             let i = g[b] / norm_g[b] / (4.0 * PI * path * path)
                 * (1.0 - mat.alpha[b])
-                * (1.0 - mat.scattering)
+                * (1.0 - mat.scattering[b])
                 * (-AIR_M[b] * path).exp();
             level[b] = db(i / direct[b]);
         }

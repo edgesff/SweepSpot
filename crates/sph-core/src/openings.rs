@@ -412,7 +412,7 @@ pub fn opening_material_for_area(o: &RoomObject, open_area_m2: f64) -> Option<Ma
             let loss = o.coupled.transmission_loss_factor(open_area_m2, freq);
             *alpha = (*alpha * loss).clamp(0.0, 1.0);
         }
-        mat.scattering = 0.50;
+        mat.scattering = crate::acoustics::flat(0.50);
     }
     Some(mat)
 }

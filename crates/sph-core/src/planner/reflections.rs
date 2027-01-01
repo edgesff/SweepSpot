@@ -38,7 +38,7 @@ pub(super) fn reflection_level_db(
         .map(|&b| {
             let f = BANDS_HZ[b];
             let dir = crate::sim::directivity(f, theta_bounce) / crate::sim::directivity(f, theta_direct).max(1e-6);
-            let spec_refl = ((1.0 - mat.alpha[b]) * (1.0 - mat.scattering)).max(1e-6);
+            let spec_refl = ((1.0 - mat.alpha[b]) * (1.0 - mat.scattering[b])).max(1e-6);
             let air = (-AIR_M[b] * extra).exp();
             20.0 * (direct / path * dir).log10() + 10.0 * (spec_refl * air).log10()
         })

@@ -265,6 +265,18 @@ fn an_air_gap_and_a_panel_type_go_to_four_wall_panels_in_one_undo_step() {
     assert_eq!((c.layout.objects[SOFFIT].panel_type, c.layout.objects[LEFT_A].panel_type), (Some(id), Some(id)));
     undo(&mut c);
     assert_eq!(c.layout, start);
+
+    // The entry after the types adds the ready-made diffuser to all of them, in one step; a
+    // group without the field does not get the type.
+    select(&mut c, &walls);
+    assert!(edit(&mut c, |c| apply_group_panel_type(c, 2)));
+    let basic = c.layout.basic_diffuser().expect("the type was added");
+    assert!(walls.iter().all(|&k| c.layout.objects[k].panel_type == Some(basic)));
+    undo(&mut c);
+    assert_eq!(c.layout, start);
+    select(&mut c, &[SOFA_A, LEFT_A]);
+    assert!(!edit(&mut c, |c| apply_group_panel_type(c, 2)));
+    assert_eq!(c.layout, start);
 }
 
 #[test]

@@ -42,6 +42,7 @@ mod planner_side;
 mod planner_sub;
 mod planner_volume;
 mod reflections;
+mod scattered;
 mod spacing;
 mod speaker_set;
 mod square_room;

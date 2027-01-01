@@ -196,7 +196,7 @@ fn acoustics_and_rules_schema() -> Value {
             "freqs_hz": PANEL_TYPE_HZ,
             "required_octave_centers_hz": required_hz,
             "alpha_range": [0.0, 1.5],
-            "note": "Serialized as { id (1..=i32::MAX), name, points: [[hz, alpha], ...] }.",
+            "note": "Serialized as { id (1..=i32::MAX), name, points: [[hz, alpha], ...], scattering?: [[octave_hz, coefficient], ...] }.",
             "example": {
                 "id": 1,
                 "name": "Mineral wool 100mm",

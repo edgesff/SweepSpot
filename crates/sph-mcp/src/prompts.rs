@@ -213,7 +213,7 @@ pub fn get_prompt(name: &str, args: &Value) -> Result<Value, String> {
                 format!(
                     "Design a practical acoustic treatment plan targeting an RT60 around `{target_rt60} s`:\n\
                      1. Run `analyze_room_layout(include_3d_acoustics=true)` to inspect RT60, early-reflection points, modal bass decay, and prioritized planner tips.\n\
-                     2. Call `room_panel_types(action='list')` to inspect existing absorption tables; add or update custom third-octave/octave materials with `room_panel_types(action='add'|'update'|'assign', ...)` as needed.\n\
+                     2. Call `room_panel_types(action='list')` to inspect existing absorption and scattering tables; add or update custom third-octave/octave materials (for a diffuser also its octave_scattering) with `room_panel_types(action='add'|'update'|'assign', ...)` as needed.\n\
                      3. Arrange ceiling cloud or wall absorber clusters cleanly using `room_group_edit(action='arrange_grid', indices=..., rows=..., spacing=...)` and batch-tune air gaps, thickness, dimensions, or panel types with `room_group_edit(action='set_properties', ...)`.\n\
                      4. Evaluate and apply high-payoff suggestions via `apply_planner_tip`, re-running `analyze_room_layout(include_3d_acoustics=true)` to verify progress toward `{target_rt60} s` without over-damping.\n\
                      5. Finish by calling `generate_setup_sheet` (optionally with `compare_snapshot_id` set to the untreated baseline) to deliver a complete installation checklist and panel shopping list."

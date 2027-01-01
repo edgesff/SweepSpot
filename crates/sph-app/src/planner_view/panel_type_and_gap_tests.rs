@@ -69,10 +69,11 @@ fn a_treatment_card_offers_the_panel_types_and_shows_the_one_in_use() {
     assert!(c.layout.rename_panel_type(ids[1], "Hard board"));
     let patch = panel_types::build_panel_types(&c.layout, c.panel_type_edit);
     let choices: Vec<&str> = patch.choices.iter().map(|s| s.as_str()).collect();
-    assert_eq!(choices, ["Built-in", "Panel type", "Hard board"]);
+    assert_eq!(choices, ["Built-in", "Panel type", "Hard board", "+ Basic diffuser"]);
     assert!(panel_types::apply_panel_type_for_item(&mut c, panel, 2));
     assert!(!panel_types::apply_panel_type_for_item(&mut c, desk, 2), "furniture has no panel type");
-    assert!(!panel_types::apply_panel_type_for_item(&mut c, panel, 3), "no such entry");
+    assert!(!panel_types::apply_panel_type_for_item(&mut c, panel, 4), "no such entry");
+    assert!(!panel_types::apply_panel_type_for_item(&mut c, desk, 3) && c.layout.panel_types.len() == 2);
     assert!(!panel_types::apply_panel_type_for_item(&mut c, 0, 1), "the seat has no panel type");
     assert_eq!(c.layout.objects[0].panel_type, Some(ids[1]));
     let shown = cards(&c);
@@ -142,6 +143,47 @@ fn a_treatment_card_offers_the_panel_types_and_shows_the_one_in_use() {
 }
 
 #[test]
+fn a_panel_type_takes_scattering_values_or_an_estimate_from_the_pattern_width() {
+    let _units = test_units::imperial();
+    let mut c = test_controller(treated_layout());
+    assert!(panel_types::add_panel_type(&mut c));
+    let id = c.layout.panel_types[0].id;
+    let panel = object_item(&c.layout, 0);
+    assert!(panel_types::apply_panel_type_for_item(&mut c, panel, 1));
+    let shown = |c: &Controller| -> Vec<String> {
+        let patch = panel_types::build_panel_types(&c.layout, Some(id));
+        assert!(patch.scattering.iter().all(|p| !p.required));
+        patch.scattering.iter().map(|p| p.value.to_string()).collect()
+    };
+    let detail = |c: &Controller| build_selection_card(&c.layout, &c.analysis, Some(panel)).detail;
+    assert_eq!(shown(&c), [""; 6]);
+    assert!(!detail(&c).contains("Scattering"), "{}", detail(&c));
+
+    assert!(panel_types::enter_panel_type_scattering(&mut c, id, 3, "0,79"));
+    assert_eq!(shown(&c), ["", "", "", "0.79", "", ""]);
+    assert!(detail(&c).contains("Scattering: built-in @ 500 Hz · 0.79 @ 1 kHz"), "{}", detail(&c));
+    let before = c.layout.clone();
+    for (band, text) in [(3, "abc"), (3, "1.6"), (3, "-0.1"), (6, "0.5")] {
+        assert!(!panel_types::enter_panel_type_scattering(&mut c, id, band, text), "{band} {text:?}");
+    }
+    assert!(!panel_types::enter_panel_type_scattering(&mut c, 99, 3, "0.5"));
+    for text in ["", "wide", "0", "-6 in", "20 ft"] {
+        assert!(!panel_types::estimate_panel_type_scattering(&mut c, id, text), "{text:?}");
+        assert_eq!(panel_types::pattern_width(text), None, "{text:?}");
+    }
+    assert_eq!(c.layout, before);
+
+    // 6 is six inches here, as in the Air gap field.
+    assert!(panel_types::estimate_panel_type_scattering(&mut c, id, "6"));
+    let inches = shown(&c);
+    assert!(inches.iter().all(|v| !v.is_empty()), "{inches:?}");
+    assert!(panel_types::estimate_panel_type_scattering(&mut c, id, "15.24 cm"));
+    assert_eq!(shown(&c), inches);
+    assert!(panel_types::enter_panel_type_scattering(&mut c, id, 3, ""));
+    assert_eq!(shown(&c)[3], "");
+}
+
+#[test]
 fn deleting_a_panel_type_moves_the_editor_to_one_that_is_left() {
     let mut c = test_controller(treated_layout());
     for _ in 0..3 {
@@ -169,11 +211,21 @@ fn deleting_a_panel_type_moves_the_editor_to_one_that_is_left() {
     assert!(panel_types::delete_panel_type(&mut c, ids[0]));
     assert_eq!((c.panel_type_edit, editor(&c)), (Some(ids[1]), (0, ids[1] as i32, 1, 21)));
 
-    // The only type: the editor shows none, and the chooser has the built-in values alone.
+    // The only type: the editor shows none, and the chooser has the built-in values and the diffuser to add.
     assert!(panel_types::delete_panel_type(&mut c, ids[1]));
     assert_eq!((c.panel_type_edit, editor(&c)), (None, (-1, 0, 0, 0)));
     let patch = panel_types::build_panel_types(&c.layout, c.panel_type_edit);
-    assert_eq!(patch.choices.len(), 1);
+    assert_eq!(patch.choices.len(), 2);
+    // Its entry adds the ready-made diffuser to the piece as one edit, and is then gone.
+    let panel = object_item(&c.layout, 0);
+    assert!(apply_edit(&mut c, |c| panel_types::apply_panel_type_for_item(c, panel, 1)));
+    let t = c.layout.panel_type_of(&c.layout.objects[0]).unwrap();
+    assert_eq!((t.label(), t.is_diffuser()), ("Basic diffuser".to_string(), true));
+    let choices = panel_types::build_panel_types(&c.layout, None).choices;
+    assert_eq!(choices.iter().map(|s| s.as_str()).collect::<Vec<_>>(), ["Built-in", "Basic diffuser"]);
+    let current = c.layout.clone();
+    c.layout = c.undo.undo(current).unwrap();
+    assert!(c.layout.panel_types.is_empty() && c.layout.objects[0].panel_type.is_none());
     assert!(!panel_types::delete_panel_type(&mut c, ids[1]));
 }
 

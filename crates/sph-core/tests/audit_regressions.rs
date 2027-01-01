@@ -808,7 +808,12 @@ fn h20_to_h29_geometry_acoustics_and_planner_regressions() {
 
     // H23: alpha = 0 custom panels terminate cleanly without hanging the bounce loop.
     let mut lay_zero = Layout::preset(room, LayoutPreset::Stereo);
-    lay_zero.panel_types.push(PanelType { id: 99, name: "Mirror".into(), alpha: [Some(0.0); 21] });
+    lay_zero.panel_types.push(PanelType {
+        id: 99,
+        name: "Mirror".into(),
+        alpha: [Some(0.0); 21],
+        scattering: [None; 6],
+    });
     let mut p0 = RoomObject::sized(ObjectKind::Panel10, 0.0, 1.5, 0.10, 1.2);
     p0.panel_type = Some(99);
     let mut p1 = RoomObject::sized(ObjectKind::Panel10, 0.12, 1.5, 0.10, 1.2);

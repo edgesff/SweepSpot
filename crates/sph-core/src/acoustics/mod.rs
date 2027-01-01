@@ -10,8 +10,9 @@
 //!
 //! The scene is the room box with its surfaces split by material (the floor has its covering,
 //! [`FloorCovering`]; rugs are patches of the floor, [`Panel`]s, doorways and window glass
-//! patches of the walls) and the furniture as boxes (a desk is its top), each with octave-band
-//! absorption and a scattering coefficient. On it, per main speaker (subwoofers only play bass):
+//! patches of the walls) and the furniture as boxes (a desk is its top), each with an absorption
+//! and a scattering coefficient per octave band. On it, per main speaker (subwoofers only play
+//! bass):
 //!
 //! - **direct sound**, exact, with the speaker's directivity (aimed at the seat) and, when an
 //!   object is in the way, diffraction over or around it (Maekawa's barrier formula on the
@@ -48,9 +49,9 @@ use scene::safe_room;
 pub use scene::Scene;
 pub(crate) use trace::first_reflections_at;
 pub use trace::simulate;
-#[cfg(test)]
-use trace::trace;
 use trace::{db, dir_mean};
+#[cfg(test)]
+use trace::{trace, PathWeights};
 
 use crate::floor_covering::FloorCovering;
 use crate::panel_type::PanelType;
@@ -96,18 +97,25 @@ pub struct Material {
     pub name: &'static str,
     /// Absorption coefficient per band (0 reflects everything, 1 absorbs everything).
     pub alpha: Bands,
-    /// Share of the reflected energy scattered diffusely (Lambert) instead of specularly.
-    pub scattering: f64,
+    /// Share of the reflected energy per band scattered diffusely (Lambert) instead of specularly.
+    pub scattering: Bands,
+}
+
+/// The same value in every octave band.
+pub const fn flat(v: f64) -> Bands {
+    [v; NB]
 }
 
 /// Painted plaster / plasterboard walls.
-pub const WALLS: Material = Material { name: "Walls", alpha: [0.12, 0.08, 0.05, 0.04, 0.05, 0.05], scattering: 0.05 };
+pub const WALLS: Material =
+    Material { name: "Walls", alpha: [0.12, 0.08, 0.05, 0.04, 0.05, 0.05], scattering: flat(0.05) };
 /// Wood, laminate or tiles.
-pub const FLOOR: Material = Material { name: "Floor", alpha: [0.10, 0.08, 0.07, 0.06, 0.06, 0.07], scattering: 0.05 };
+pub const FLOOR: Material =
+    Material { name: "Floor", alpha: [0.10, 0.08, 0.07, 0.06, 0.06, 0.07], scattering: flat(0.05) };
 pub const CEILING: Material =
-    Material { name: "Ceiling", alpha: [0.12, 0.08, 0.05, 0.04, 0.05, 0.06], scattering: 0.05 };
+    Material { name: "Ceiling", alpha: [0.12, 0.08, 0.05, 0.04, 0.05, 0.06], scattering: flat(0.05) };
 /// A pile rug on a hard floor (the floor's own low-frequency absorption included).
-pub const RUG: Material = Material { name: "Rug", alpha: [0.10, 0.15, 0.30, 0.45, 0.60, 0.65], scattering: 0.10 };
+pub const RUG: Material = Material { name: "Rug", alpha: [0.10, 0.15, 0.30, 0.45, 0.60, 0.65], scattering: flat(0.10) };
 /// The first band of the mids and treble: 500 Hz.
 const MID_TREBLE_FROM: usize = 2;
 
@@ -131,11 +139,12 @@ pub const fn treats_reflection(alpha: Bands) -> bool {
 
 /// A closed door: "Solid wooden door" (`wooden_door`) in the pyroomacoustics materials database,
 /// pyroomacoustics.readthedocs.io (stable), Materials Database, Wood.
-pub const DOOR: Material = Material { name: "Door", alpha: [0.14, 0.10, 0.06, 0.08, 0.10, 0.10], scattering: 0.05 };
+pub const DOOR: Material =
+    Material { name: "Door", alpha: [0.14, 0.10, 0.06, 0.08, 0.10, 0.10], scattering: flat(0.05) };
 /// An open doorway: what goes through does not come back (α = 1, the open-window definition of
 /// the sabin).
 pub const OPEN_DOORWAY: Material =
-    Material { name: "Open doorway", alpha: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0], scattering: 0.0 };
+    Material { name: "Open doorway", alpha: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0], scattering: flat(0.0) };
 /// Single glazing: "ordinary window glass" in the absorption tables of sengpielaudio.com
 /// ("Absorption coefficients") and the MTSU reverberation notes (w1.mtsu.edu, reverb_2).
 /// Published values for glass disagree: pyroomacoustics' `glass_window` has 0.10 at 125 Hz.
@@ -175,7 +184,7 @@ const fn gathered(glass: Bands, drapes: Bands) -> Bands {
 }
 
 const fn window_mat(name: &'static str, alpha: Bands, scattering: f64) -> Material {
-    Material { name, alpha, scattering }
+    Material { name, alpha, scattering: flat(scattering) }
 }
 
 /// The name of a bay's glass of material `mat` in the absorption list: "Bay window", "Bay
@@ -206,29 +215,32 @@ pub const WINDOWS: [[Material; 5]; 2] = [
 ];
 /// 5 cm mineral-wool / foam wall panels (matches [`crate::treatment::PANEL_5_MAT`]).
 pub const PANELS: Material =
-    Material { name: "Absorbing panels", alpha: crate::treatment::PANEL_5_MAT.alpha, scattering: 0.10 };
+    Material { name: "Absorbing panels", alpha: crate::treatment::PANEL_5_MAT.alpha, scattering: flat(0.10) };
 /// Mattress and bedding.
-pub const BED: Material = Material { name: "Bed", alpha: [0.35, 0.50, 0.65, 0.70, 0.70, 0.70], scattering: 0.30 };
+pub const BED: Material = Material { name: "Bed", alpha: [0.35, 0.50, 0.65, 0.70, 0.70, 0.70], scattering: flat(0.30) };
 /// An upholstered sofa or armchair.
-pub const SOFA: Material = Material { name: "Sofa", alpha: [0.30, 0.45, 0.60, 0.65, 0.65, 0.60], scattering: 0.30 };
+pub const SOFA: Material =
+    Material { name: "Sofa", alpha: [0.30, 0.45, 0.60, 0.65, 0.65, 0.60], scattering: flat(0.30) };
 /// A wooden desk or table top.
-pub const DESK: Material = Material { name: "Desk", alpha: [0.15, 0.11, 0.10, 0.07, 0.06, 0.07], scattering: 0.10 };
+pub const DESK: Material =
+    Material { name: "Desk", alpha: [0.15, 0.11, 0.10, 0.07, 0.06, 0.07], scattering: flat(0.10) };
 /// A wooden dining table top (open underneath, slight scattering from apron and legs).
 pub const DINING_TABLE: Material =
-    Material { name: "Dining table", alpha: [0.15, 0.11, 0.10, 0.08, 0.07, 0.08], scattering: 0.15 };
+    Material { name: "Dining table", alpha: [0.15, 0.11, 0.10, 0.08, 0.07, 0.08], scattering: flat(0.15) };
 /// An upholstered or dining chair.
-pub const CHAIR: Material = Material { name: "Chair", alpha: [0.20, 0.30, 0.40, 0.45, 0.45, 0.40], scattering: 0.25 };
+pub const CHAIR: Material =
+    Material { name: "Chair", alpha: [0.20, 0.30, 0.40, 0.45, 0.45, 0.40], scattering: flat(0.25) };
 /// An open bookshelf loaded with books (stronger mid/treble scattering than a smooth cabinet).
 pub const BOOKSHELF: Material =
-    Material { name: "Bookshelf", alpha: [0.18, 0.22, 0.25, 0.24, 0.22, 0.20], scattering: 0.55 };
+    Material { name: "Bookshelf", alpha: [0.18, 0.22, 0.25, 0.24, 0.22, 0.20], scattering: flat(0.55) };
 /// A cabinet, bookcase or wardrobe: wood, with books and shelves that scatter.
 pub const CABINET: Material =
-    Material { name: "Cabinet", alpha: [0.18, 0.14, 0.10, 0.09, 0.09, 0.09], scattering: 0.40 };
+    Material { name: "Cabinet", alpha: [0.18, 0.14, 0.10, 0.09, 0.09, 0.09], scattering: flat(0.40) };
 /// A low media unit / TV console: smooth wood or MDF cabinet, less irregular than a bookcase.
 pub const TV_CONSOLE: Material =
-    Material { name: "TV console", alpha: [0.16, 0.12, 0.09, 0.08, 0.08, 0.08], scattering: 0.25 };
+    Material { name: "TV console", alpha: [0.16, 0.12, 0.09, 0.08, 0.08, 0.08], scattering: flat(0.25) };
 /// A flat-screen TV: large, hard glass/acrylic specular reflector (very low absorption & scattering).
-pub const TV: Material = Material { name: "TV", alpha: [0.06, 0.04, 0.03, 0.02, 0.02, 0.02], scattering: 0.05 };
+pub const TV: Material = Material { name: "TV", alpha: [0.06, 0.04, 0.03, 0.02, 0.02, 0.02], scattering: flat(0.05) };
 
 /// The material of a piece of furniture or acoustic treatment (`None`: e.g. a door's swing).
 pub fn object_material(kind: ObjectKind) -> Option<&'static Material> {

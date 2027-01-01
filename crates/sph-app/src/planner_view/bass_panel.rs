@@ -339,15 +339,25 @@ pub(super) fn treatment_note(layout: &Layout, o: &RoomObject, gap: f64) -> Strin
     }
     format!(
         "Panel type: {} (absorption from its typed values; size and thickness only place it{}).\n{}.{}\n\
-         Absorption α: {:.2} @ 125 Hz · {:.2} @ 1 kHz",
+         Absorption α: {:.2} @ 125 Hz · {:.2} @ 1 kHz{}",
         t.label(),
         // With an air gap the thickness also sets how far the gap moves the bass absorption.
         if gap > 0.0 { ", and the thickness sets what the air gap does" } else { "" },
         placement_zone_text(layout.room, o, gap),
         air_gap_line(o, gap),
         alpha[0],
-        alpha[3]
+        alpha[3],
+        scattering_line(t)
     )
+}
+
+/// A line of its own with the scattering typed for the panel type `t`; empty if there is none.
+fn scattering_line(t: &sph_core::panel_type::PanelType) -> String {
+    let typed = |b: usize| t.scattering[b].map_or("built-in".to_string(), |s| format!("{s:.2}"));
+    match t.scattering {
+        [None, None, None, None, None, None] => String::new(),
+        _ => format!("\nScattering: {} @ 500 Hz · {} @ 1 kHz", typed(2), typed(3)),
+    }
 }
 
 /// A line of its own about the air gap `gap` in effect behind the wall panel `o` (above it, for

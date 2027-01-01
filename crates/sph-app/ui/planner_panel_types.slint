@@ -1,5 +1,6 @@
 // Named panel types: the chooser on a treatment piece's card and the editor that lists the
-// types and takes their absorption coefficients (third-octave values from a test report).
+// types and takes their absorption coefficients (third-octave values from a test report) and, for
+// a diffuser, their scattering coefficients.
 
 import { ScrollView } from "std-widgets.slint";
 import { Theme, Icons, TipArea, InfoTip, ElideText, PrimaryButton, Card } from "widgets.slint";
@@ -8,8 +9,9 @@ import { Learning } from "soundlab_api.slint";
 import { PropField, PropChip } from "planner_item_card_parts.slint";
 import { ChoiceRow } from "planner_utils.slint";
 
-// Where a treatment piece (wall panel, ceiling panel or soffit) takes its absorption from: the built-in values of its kind or a
-// panel type. The list opens under the button, inside the card.
+// Where a treatment piece (wall panel, ceiling panel or soffit) takes its absorption and scattering
+// from: the built-in values of its kind or a panel type. The last entry adds the ready-made
+// diffuser. The list opens under the button, inside the card.
 export component PanelTypeChooser inherits VerticalLayout {
     in property <PlannerSelectedCard> card;
     // For a selection of treatment pieces instead of one piece: the choice goes to all of them.
@@ -80,8 +82,8 @@ export component PanelTypeChooser inherits VerticalLayout {
 
             pick-touch := TipArea {
                 tip: root.group
-                    ? "Where the selected pieces' absorption comes from: the built-in values for their kind and thickness, or a panel type with the values of a test report"
-                    : "Where this piece's absorption comes from: the built-in values for its kind and thickness, or a panel type with the values of a test report";
+                    ? "Where the selected pieces' absorption and scattering come from: the built-in values for their kind and thickness, a panel type with the values of a test report, or a basic diffuser with typical values"
+                    : "Where this piece's absorption and scattering come from: the built-in values for its kind and thickness, a panel type with the values of a test report, or a basic diffuser with typical values";
                 mouse-cursor: pointer;
                 clicked => { root.open = !root.open; }
             }
@@ -92,7 +94,7 @@ export component PanelTypeChooser inherits VerticalLayout {
             width: 74px;
             height: 24px;
             label: "Edit types…";
-            tip: "Add, rename or delete panel types and type in their absorption coefficients";
+            tip: "Add, rename or delete panel types and type in their absorption and scattering coefficients";
             clicked => {
                 root.open = false;
                 Planner.item-panel-type-edit(root.item-index);
@@ -167,6 +169,29 @@ component TypeRow inherits Rectangle {
 component PanelTypeDetail inherits ScrollView {
     in property <bool> has-type;
     callback done-editing();
+    // The pattern width typed for the type shown, and whether Estimate could not use it.
+    property <string> pattern-width;
+    property <bool> pattern-refused: false;
+    property <int> shown-type: Planner.panel-type-edit-id;
+    changed shown-type => {
+        root.pattern-width = "";
+        root.pattern-refused = false;
+    }
+
+    // The type Estimate was clicked for. The estimate comes a moment after the click, so that a
+    // value still being typed, which is taken when its field loses the focus, is replaced by the
+    // estimate and not the other way round.
+    property <int> estimate-for;
+    estimate-timer := Timer {
+        interval: 20ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if (root.estimate-for == Planner.panel-type-edit-id) {
+                root.pattern-refused = !Planner.panel-type-estimate-scattering(root.estimate-for, root.pattern-width);
+            }
+        }
+    }
 
     min-height: 0px;
     content-width: self.visible-width;
@@ -180,7 +205,7 @@ component PanelTypeDetail inherits ScrollView {
         alignment: start;
 
         if !root.has-type: Text {
-            text: "Add a panel type to type in the absorption coefficients from a panel's test report. Then choose it under Panel type in the Properties card of a wall panel, ceiling panel or soffit.";
+            text: "Add a panel type to type in the absorption coefficients from a panel's test report, and for a diffuser its scattering coefficients. Then choose it under Panel type in the Properties card of a wall panel, ceiling panel or soffit.";
             font-size: 11.5px;
             color: Theme.muted;
             wrap: word-wrap;
@@ -240,6 +265,109 @@ component PanelTypeDetail inherits ScrollView {
 
         if root.has-type: Text {
             text: "Values are kept as typed (a test report can give more than 1); a calculation counts at most 0.99. An octave band takes the mean of its three third-octave values. For the bass, values between the typed frequencies are interpolated, and below the lowest one the absorption falls off with the square of the frequency.";
+            font-size: 10.5px;
+            color: Theme.faint;
+            wrap: word-wrap;
+        }
+
+        if root.has-type: Rectangle {
+            height: 1px;
+            background: Theme.line;
+        }
+
+        if root.has-type: Text {
+            text: "SCATTERING COEFFICIENT PER OCTAVE BAND  ·  OPTIONAL, FOR DIFFUSERS";
+            font-size: Theme.fs-xs;
+            font-weight: 700;
+            letter-spacing: 0.3px;
+            color: Theme.faint;
+            wrap: word-wrap;
+        }
+
+        if root.has-type: scatter-grid := Rectangle {
+            property <int> cols: self.width >= 400px ? 6 : 3;
+            property <length> gap: 6px;
+            property <length> row-h: 44px;
+            property <length> col-w: (self.width - (self.cols - 1) * self.gap) / self.cols;
+            height: Math.max(0px, Math.ceil(Planner.panel-type-scattering.length / self.cols) * (self.row-h + self.gap) - self.gap);
+
+            for pt[i] in Planner.panel-type-scattering: PropField {
+                x: Math.mod(i, scatter-grid.cols) * (scatter-grid.col-w + scatter-grid.gap);
+                y: Math.floor(i / scatter-grid.cols) * (scatter-grid.row-h + scatter-grid.gap);
+                width: scatter-grid.col-w;
+                height: scatter-grid.row-h;
+                label: pt.label;
+                unit: "";
+                scrubbable: false;
+                tip: "Scattering coefficient at " + pt.label + " from the test report, 0 to 1.5 (Enter to apply; blank = the built-in value)";
+                value: pt.value;
+                tag: Planner.panel-type-edit-id;
+                commit => { Planner.panel-type-scattering-entered(self.edit-tag, i, self.text); }
+                done => { root.done-editing(); }
+            }
+        }
+
+        if root.has-type: HorizontalLayout {
+            spacing: 6px;
+            VerticalLayout {
+                alignment: start;
+                horizontal-stretch: 0;
+                pattern := PropField {
+                    width: 96px;
+                    height: 44px;
+                    label: "PATTERN WIDTH";
+                    unit: "";
+                    scrubbable: false;
+                    tip: Planner.imperial
+                        ? "Width after which the diffuser's pattern repeats, 0.4″ to 78.7″ (a number alone is inches; 15 cm works too). Press Estimate to use it"
+                        : "Width after which the diffuser's pattern repeats, 1 cm to 2 m (a number alone is centimetres; 150 mm or 6 in work too). Press Estimate to use it";
+                    value: root.pattern-width;
+                    tag: Planner.panel-type-edit-id;
+                    // The field only keeps the width; a width typed for another type is dropped.
+                    // A click on Estimate has taken the text already when this comes.
+                    commit => {
+                        if (self.edit-tag == Planner.panel-type-edit-id && self.text != root.pattern-width) {
+                            root.pattern-width = self.text;
+                            root.pattern-refused = false;
+                        }
+                    }
+                    done => { root.done-editing(); }
+                }
+            }
+            VerticalLayout {
+                alignment: start;
+                horizontal-stretch: 0;
+                padding-top: 16px;
+                PropChip {
+                    width: 70px;
+                    height: 25px;
+                    label: "Estimate";
+                    tip: "Fill in the six scattering values above from the pattern width, replacing the ones there (Ctrl+Z brings them back)";
+                    clicked => {
+                        root.pattern-width = pattern.text;
+                        root.estimate-for = Planner.panel-type-edit-id;
+                        root.done-editing();
+                        estimate-timer.running = true;
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                padding-left: 4px;
+                Text {
+                    text: root.pattern-refused
+                        ? (Planner.imperial ? "Type a pattern width from 0.4″ to 78.7″ first." : "Type a pattern width from 1 cm to 2 m first.")
+                        : "Only without test values: type the width after which the pattern repeats and press Estimate for a rough estimate. It replaces the values above; a deep diffuser can scatter more than it says.";
+                    font-size: 10.5px;
+                    color: root.pattern-refused ? Theme.red : Theme.muted;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        if root.has-type: Text {
+            text: "Scattering is the share of the reflected sound that does not leave like off a mirror. Use the scattering coefficient (ISO 17497-1), not the diffusion coefficient (ISO 17497-2), which measures something else. A blank band keeps the built-in value. A diffuser also absorbs: type its absorption above. Scattered sound counts in the reverberation and, for a type with scattering values, in the Early reflections score.";
             font-size: 10.5px;
             color: Theme.faint;
             wrap: word-wrap;
@@ -365,7 +493,7 @@ export component PanelTypeEditor inherits Rectangle {
                 VerticalLayout {
                     alignment: center;
                     InfoTip {
-                        text: "A panel type holds the absorption coefficients from a panel's test report, for the panel mounted flush on its backing surface. Give it to any wall panel, ceiling panel or soffit in the piece's Properties card (Panel type); every piece with the type follows when you change a value.\n\nA piece with a panel type takes all of its absorption from the type: its size and thickness then only say where it is and how much surface it covers. The one exception is a panel with an air gap, where the thickness also sets how far the gap moves the bass absorption down in frequency.";
+                        text: "A panel type holds the absorption coefficients from a panel's test report, and for a diffuser its scattering coefficients, for the panel mounted flush on its backing surface. Give it to any wall panel, ceiling panel or soffit in the piece's Properties card (Panel type); every piece with the type follows when you change a value.\n\nA piece with a panel type takes all of its absorption from the type: its size and thickness then only say where it is and how much surface it covers. The one exception is a panel with an air gap, where the thickness also sets how far the gap moves the bass absorption down in frequency.";
                         lab-id: Learning.lab-panel-air-gap;
                     }
                 }

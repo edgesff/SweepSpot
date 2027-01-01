@@ -350,7 +350,7 @@ export struct PlannerPanelType {
 export struct PlannerPanelTypePoint {
     // "125 Hz", "1.25 kHz".
     label: string,
-    // The absorption coefficient as typed ("" = left blank).
+    // The absorption or scattering coefficient as typed ("" = left blank).
     value: string,
     required: bool,
 }
@@ -799,7 +799,8 @@ export global Planner {
     in property <[PlannerMarker]> markers;
     in property <[PlannerPanel]> panels;
     // ---- Panel types ----
-    // The chooser on a treatment piece's card: "Built-in", then the name of each panel type.
+    // The chooser on a treatment piece's card: "Built-in", the name of each panel type, then
+    // "+ Basic diffuser" while the room does not have that type.
     in property <[string]> panel-type-choices: ["Built-in"];
     in property <[PlannerPanelType]> panel-types;
     // The panel-type editor: shown or not, and the type it shows (its row in `panel-types`,
@@ -811,6 +812,8 @@ export global Planner {
     in property <[PlannerPanelTypePoint]> panel-type-points;
     // "Octave bands as calculated: 125 Hz 0.68 · 250 Hz 0.99 · …"
     in property <string> panel-type-summary;
+    // Its scattering coefficient in the six octave bands, 125 Hz to 4 kHz.
+    in property <[PlannerPanelTypePoint]> panel-type-scattering;
     // ---- Ceiling panels ----
     // The layout has a ceiling panel.
     in property <bool> has-ceiling-panels: false;
@@ -1079,14 +1082,14 @@ export global Planner {
     callback group-size-entered(int, string, string); // the width and the depth or length of every selected object
     callback group-height-entered(int, string); // the height of every selected object
     callback group-thickness-chosen(int); // every selected wall panel's thickness (0 = 5 cm, 1 = 10 cm, 2 = 15 cm)
-    callback group-panel-type-chosen(int); // every selected treatment piece's type (index into panel-type-choices)
+    callback group-panel-type-chosen(int); // every selected treatment piece's type (index into panel-type-choices; its last entry can add a type)
     callback group-cards-toggled(); // list the selected objects' own cards under the group card, or fold them
     callback select-ceiling-panels(); // select every ceiling panel and nothing else
     // Lay the selected ceiling panels out as a grid: (rows and spacing as typed, long side along
     // the room's length, centred on the listening area instead of where they are). Returns ""
     // when done, else a note saying why nothing changed.
     callback arrange-grid(string, string, bool, bool) -> string;
-    callback item-panel-type-chosen(int, int); // (item_idx, index into panel-type-choices; 0 = built-in)
+    callback item-panel-type-chosen(int, int); // (item_idx, index into panel-type-choices; 0 = built-in, the last may add the basic diffuser)
     callback item-panel-type-edit(int); // open the panel-type editor on that item's type
     callback panel-type-picked(int); // show the panel type with this id in the editor
     callback panel-type-add();
@@ -1094,6 +1097,9 @@ export global Planner {
     callback panel-type-delete(int); // id; the pieces that use it go back to the built-in values
     callback panel-type-renamed(int, string); // (id, name)
     callback panel-type-point-entered(int, int, string); // (id, position 0..20 from 50 Hz up, typed value)
+    callback panel-type-scattering-entered(int, int, string); // (id, octave band 0..5, typed value)
+    // (id, typed pattern width): estimate the scattering values; false if the width cannot be used.
+    callback panel-type-estimate-scattering(int, string) -> bool;
     callback item-duplicate(int); // duplicate a specific item (speaker, sub, furniture, treatment)
     callback duplicate-selected(); // duplicate all currently selected duplicable items
     callback item-center(int, int); // (item_idx, axis: 0 X, 1 Y)

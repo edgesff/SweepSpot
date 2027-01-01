@@ -1021,7 +1021,7 @@ fn room_kernel_cache_follows_the_values_of_the_panel_types_in_use() {
     assert!(lay.set_panel_type_point(used, 0, None));
     assert!(key(&lay) != edited);
     // A type that stops being usable counts as none.
-    lay.panel_types[0] = PanelType { id: used, name: "Broken".into(), alpha: [None; 21] };
+    lay.panel_types[0] = PanelType { id: used, name: "Broken".into(), alpha: [None; 21], scattering: [None; 6] };
     let broken = key(&lay);
     lay.panel_types.clear();
     assert!(key(&lay) == broken);

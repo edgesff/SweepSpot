@@ -90,7 +90,14 @@ pub fn call_tool_classified(state: &mut ServerState, name: &str, args: &Value) -
             let action = helpers::opt_str(args, "action").unwrap_or("list").to_ascii_lowercase();
             let mutating = matches!(
                 action.as_str(),
-                "add" | "update" | "duplicate" | "delete" | "assign" | "upsert_legacy_panel" | "remove_legacy_panel"
+                "add"
+                    | "add_basic_diffuser"
+                    | "update"
+                    | "duplicate"
+                    | "delete"
+                    | "assign"
+                    | "upsert_legacy_panel"
+                    | "remove_legacy_panel"
             );
             run_with_layout_undo_and_sync(state, args, mutating, planner_items::room_panel_types)
         }

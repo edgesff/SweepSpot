@@ -234,7 +234,10 @@ pub(super) fn apply_group_air_gap(c: &mut Controller, text: &str) -> bool {
 /// piece.
 pub(super) fn apply_group_panel_type(c: &mut Controller, choice: i32) -> bool {
     let Some(indices) = selected_objects(&c.layout, &c.selection) else { return false };
-    let Some(id) = panel_types::chooser_type_id(&c.layout, choice) else { return false };
+    if !c.layout.object_group(&indices).is_some_and(|g| g.fields.panel_type) {
+        return false;
+    }
+    let Some(id) = panel_types::chooser_type_id(&mut c.layout, choice) else { return false };
     c.layout.set_group_panel_type(&indices, id)
 }
 

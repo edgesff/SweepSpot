@@ -436,6 +436,7 @@ fn anonymize_strips_all_personal_data_and_preserves_cross_references() {
         id: 7,
         name: "Smith Custom Absorber".to_string(),
         alpha: [Some(0.6); 21],
+        scattering: [None; 6],
     });
     snap.planner.saved_state.layout.calibration = Some(sph_core::planner::RoomCalibration {
         source_position: "Alice's Bedroom".to_string(),

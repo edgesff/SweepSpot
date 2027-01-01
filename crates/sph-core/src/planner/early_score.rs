@@ -3,7 +3,8 @@
 //! Evaluates first-order reflections off all visible room walls, the floor (accounting for rugs),
 //! and the ceiling (flat, slanted, gable, or 4-way attic) within [`EARLY_REFLECTION_MS`] (15 ms),
 //! using the same broadband 1–4 kHz energy weighting and [`EarlyReflections::quality`] function as
-//! the measurement scorer so Planner and Measure judge early reflections on the same scale.
+//! the measurement scorer so Planner and Measure judge early reflections on the same scale. What
+//! diffusers scatter to the seat is added to them ([`super::scattered`]).
 //!
 //! Designed to be zero-allocation per cell so `analyze`, `optimize`, and all 2D/side heatmaps
 //! share the exact same objective and match to `< 1e-6`.
@@ -11,6 +12,7 @@
 use super::reflections::{
     objects_blocking_segment, taker_material, wall_material_at, window_glass, DirectObstacle, WindowGlass,
 };
+use super::scattered::{step_of, Diffusers, Mirrored, Scattered, NONE_MIRRORED, SCORE_BANDS};
 use super::{
     speaker_axis_3d, wall_from_side, AimFrame, ObjectKind, Panel, PlannedSpeaker, RoomObject, Wall,
     EARLY_REFLECTION_MS, SPEED_OF_SOUND,
@@ -33,7 +35,7 @@ fn drawn_panel_covers(panels: &[Panel], wall: Wall, axis_coord: Option<f64>, roo
         && panels.iter().any(|p| p.covers_on_coord(wall, Some(c), room, bounce.x, bounce.y))
 }
 
-fn header_blocks_segment(headers: &[(WallSegment, f64)], a: Point3, b: Point3) -> bool {
+pub(super) fn header_blocks_segment(headers: &[(WallSegment, f64)], a: Point3, b: Point3) -> bool {
     let (dx, dy, dz) = (b.x - a.x, b.y - a.y, b.z - a.z);
     headers.iter().any(|&(seg, h)| {
         let denom = seg.normal[0] * dx + seg.normal[1] * dy;
@@ -59,6 +61,7 @@ pub(super) struct ReflectionCache {
     pub(super) ceiling_faces: Vec<(usize, [f64; 4], f64)>,
     /// The glass of the windows, with their drapes.
     pub(super) glass: Vec<WindowGlass>,
+    pub(super) diffusers: Diffusers,
     pub(super) include: bool,
 }
 
@@ -81,7 +84,8 @@ impl ReflectionCache {
         let ceiling_faces =
             if include { crate::treatment::ceiling_panel_faces(room, &layout.objects) } else { Vec::new() };
         let glass = if include { window_glass(room, &layout.objects) } else { Vec::new() };
-        Self { room, walls, ceilings, backing, ceiling_faces, glass, include }
+        let diffusers = if include { Diffusers::new(room, layout) } else { Diffusers::default() };
+        Self { room, walls, ceilings, backing, ceiling_faces, glass, diffusers, include }
     }
 
     pub(super) fn eval(
@@ -101,6 +105,7 @@ impl ReflectionCache {
             backing: &self.backing,
             ceiling_faces: &self.ceiling_faces,
             glass: &self.glass,
+            diffusers: &self.diffusers,
             obstacles,
             floor_covering: layout.floor_covering,
             include: self.include,
@@ -120,6 +125,7 @@ pub(super) struct ReflectionEnv<'a> {
     pub(super) backing: &'a [Option<(Wall, f64)>],
     pub(super) ceiling_faces: &'a [(usize, [f64; 4], f64)],
     pub(super) glass: &'a [WindowGlass],
+    pub(super) diffusers: &'a Diffusers,
     pub(super) obstacles: &'a [DirectObstacle],
     pub(super) floor_covering: FloorCovering,
     pub(super) include: bool,
@@ -157,11 +163,11 @@ fn reflection_broadband_db(
 
     let mut refl_power = 0.0;
     let mut direct_power = 0.0;
-    for b in [3usize, 4, 5] {
+    for b in SCORE_BANDS {
         let f = BANDS_HZ[b];
         let d_b = crate::sim::directivity(f, theta_bounce);
         let d_d = crate::sim::directivity(f, theta_direct);
-        let spec_refl = ((1.0 - mat.alpha[b]) * (1.0 - mat.scattering)).max(1e-6);
+        let spec_refl = ((1.0 - mat.alpha[b]) * (1.0 - mat.scattering[b])).max(1e-6);
         refl_power += d_b * d_b / (path * path) * spec_refl * (-AIR_M[b] * path).exp();
         direct_power += d_d * d_d / (direct * direct) * (-AIR_M[b] * direct).exp();
     }
@@ -177,6 +183,7 @@ struct Accum {
     lateral_db: f64,
     energy_lin: f64,
     strong_count: usize,
+    mirrored: Mirrored,
 }
 
 impl Accum {
@@ -189,6 +196,7 @@ impl Accum {
             lateral_db: -60.0,
             energy_lin: 0.0,
             strong_count: 0,
+            mirrored: NONE_MIRRORED,
         }
     }
 
@@ -209,7 +217,27 @@ impl Accum {
         if level_db >= -10.0 {
             self.strong_count += 1;
         }
-        self.energy_lin += 10.0_f64.powf(level_db / 10.0);
+        let energy = 10.0_f64.powf(level_db / 10.0);
+        self.energy_lin += energy;
+        if let Some(step) = step_of(delay_ms) {
+            self.mirrored[step] = self.mirrored[step].max(energy);
+        }
+    }
+
+    /// Add what diffusers scatter to the seat, after all the reflections.
+    fn scatter(&mut self, scattered: &Scattered) {
+        self.energy_lin += scattered.energy();
+        let [early, late] = scattered.arrivals(&self.mirrored).map(|(energy, delay_ms)| {
+            let level_db = 10.0 * energy.max(1e-12).log10();
+            if level_db > self.strongest_db {
+                self.strongest_db = level_db;
+                self.strongest_delay_ms = delay_ms;
+                self.strongest_extra_m = delay_ms / 1000.0 * SPEED_OF_SOUND;
+            }
+            level_db
+        });
+        self.ultra_db = self.ultra_db.max(early);
+        self.lateral_db = self.lateral_db.max(late);
     }
 
     fn finish(self) -> EarlyReflections {
@@ -225,7 +253,8 @@ impl Accum {
     }
 }
 
-/// Evaluate analytic first-order early reflections (walls, floor, ceiling) for one main speaker.
+/// Evaluate analytic first-order early reflections (walls, floor, ceiling) and the sound diffusers
+/// scatter for one main speaker.
 pub(super) fn eval_speaker_early_reflections(
     env: &ReflectionEnv<'_>,
     seat: Point3,
@@ -427,6 +456,11 @@ pub(super) fn eval_speaker_early_reflections(
         };
         let lv = reflection_broadband_db(s, sp_axis, seat, bounce, path, mat);
         acc.push(delay_ms, extra_m, lv);
+    }
+
+    // 4. What diffusers scatter.
+    if let Some(scattered) = Scattered::to_seat(env.diffusers, env.obstacles, s, sp_axis, seat) {
+        acc.scatter(&scattered);
     }
 
     acc.finish()

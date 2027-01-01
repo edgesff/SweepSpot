@@ -243,7 +243,7 @@ sweepspot-mcp [OPTIONS]        # Standalone headless binary
 | Tool | Purpose |
 |---|---|
 | `room_layout_manage` | `get`, `load`, `save`, `preset`, `update_room` (unit-aware `236cm` / `2.3 meters`, notches, bays, polygons, slanted/gable ceilings), `edit_polygon` (`inspect`/`move_vertex`/`cut_corner`/`split_edge`/`delete_vertex`/`move_edge`), `switch_speaker_preset` (preserving furniture), `move_speaker` / `move_seat`, `undo`/`redo`, `duplicate_object`, `set_seat_name`, `restore_stashed_speaker`, edit speakers, furniture, doors, windows, and panels with automatic live GUI sync. |
-| `room_panel_types` | Manage custom absorption curves (`PanelType`) and assign them to treatment objects, plus legacy wall panel CRUD. |
+| `room_panel_types` | Manage custom absorption curves and diffuser scattering values (`PanelType`), add a ready-made diffuser (`add_basic_diffuser`) and assign them to treatment objects, plus legacy wall panel CRUD. |
 | `room_group_edit` | Inspect, move, batch-edit (`air_gap`, `panel_type`, `thickness`, size, height, `pinned`/`disabled`), `arrange_grid` (ceiling panel grids, `indices` optional with `all_ceiling_panels: true`), or delete multiple room objects together. |
 | `room_snapshots` | Save, list, update, load, rename, duplicate, delete, pin, and compare persistent room layout snapshots (`snapshots.json`), live-syncing snapshot index and pinned comparisons with the running SweepSpot GUI. |
 | `render_room_plan` | Render the active room layout as a self-contained SVG top-down floor plan and/or inline PNG image (`format="svg"|"png"|"both"`, `include_png=true`) with geometry summary. |

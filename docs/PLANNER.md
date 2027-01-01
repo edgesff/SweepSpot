@@ -158,6 +158,40 @@ target reverberation time is BS.1116 / EBU Tech 3276's Tm = 0.25·(V/100 m³)^�
 200 Hz–4 kHz). Its lower limit is the standard's −0.05 s tolerance; the upper limit is relaxed
 to 2·Tm (at least 0.4 s) for living rooms.
 
+Every surface has an absorption and a scattering coefficient per octave band. A ray takes one path
+for all bands; where the bands scatter differently, each band's energy is weighted for the choice
+made, so that every band keeps its own share on average. A **panel type** can have scattering
+coefficients (ISO 17497-1) for a diffuser, typed from a test report or estimated from the width of
+its pattern: a rise from 0.10 to 0.55, halfway where the pattern is half a wavelength wide
+(Vorländer & Feistel 2022). The **Basic diffuser** has typical values of ours, not those of a
+product. A note says when the seat is too close to a diffuser: closer than 3 m to one that works
+from the 500 Hz octave band or lower, and half of that for each octave higher (1.5 m from 1 kHz,
+0.75 m from 2 kHz). Ceiling panels get no such note, and neither does a diffuser behind a wall. A
+diffuser that scatters in one plane only is treated as one that scatters in all directions.
+
+Scattered sound is taken off the first reflection. The reverberation counts it for every surface.
+The Early reflections score counts it for treatment whose panel type has scattering values: the
+faces of the piece are divided into patches of about 30 cm, and each sends the seat its share after
+Lambert's cosine law (Kuttruff 2009, eqn 4.22), at its own delay. What arrives within 1 ms counts
+as one arrival, together with the strongest mirrored reflection of that time. The small scattered
+share of other surfaces is left out of this score, as are furniture reflections. A real diffuser
+sends its sound out in separate lobes, so the level at one seat can differ from this smooth spread.
+
+### Diffusers: what is from the literature, and what is our choice
+
+Full titles are under *References*; Kuttruff here is the 5th edition.
+
+| Part of the model | From the literature | Our own choice |
+| --- | --- | --- |
+| Level of the scattered sound at the seat | Lambert's cosine law for each part of the surface (Kuttruff, eqn 4.22, p. 122). Cox & D'Antonio (pp. 414–416) warn that it fits early reflections least well and should only be used for them where a surface is large and flat or scatters over the whole half space, and that one-plane diffusers may need lower scattering values; they give no correction | Used for every diffuser, without a correction |
+| Patches of 30 cm | No size given | The size; with patches of 10 cm the score is the same to about 0.1 of 100 |
+| 1 ms as one arrival | Small reflections a few milliseconds apart act much like one of the same total energy (Kuttruff, p. 218). Ray tracing adds up 5 to 10 ms (p. 320). Sounds less than 25 ms apart also interfere and change the tone (Cox & D'Antonio, p. 151, for the direct sound and a reflection), which adding up energy leaves out | The 1 ms: it is not a limit of hearing |
+| One ray path for all bands | A random number decides between a mirrored and a scattered direction (Cox & D'Antonio, p. 409) | The weights per band; each band keeps its share on average |
+| Estimate from the pattern width | Start, end and midpoint (Vorländer & Feistel, p. 7) | The exponent of 3, which follows their example curve (Fig. 9) to about 0.04. The depth of the pattern is not considered: a shallow one scatters less |
+| Basic diffuser | Close to the maker's test values of a commercial diffuser 23 cm deep. Mean absorption 0.24 for one 20 cm deep (Cox & D'Antonio, p. 233); published absorption runs from about 0.05 to 1 (pp. 233, 320), the highest partly from poor construction | The round figures |
+| Distance of the seat | Three wavelengths, or 3 m for diffusers that work from 300 to 500 Hz up (Cox & D'Antonio, p. 46) | Half the distance for each octave higher; a diffuser works in a band from a scattering of 0.30. No note for a ceiling panel, as the seat cannot be moved away from it: the book gives no exception for the ceiling, but does place diffusers above the listeners (p. 47) |
+| What counts as a diffuser | No limit given | A mean scattering of 0.30 or more from 500 Hz to 4 kHz; it only decides about the note |
+
 ## Known limits
 
 - Rectangular, L-shaped and U-shaped footprints with flat, single-slope, symmetric gable or 4-way
@@ -200,5 +234,9 @@ to 2·Tm (at least 0.4 s) for living rooms.
 - ITU-R BS.775, *Multichannel stereophonic sound system with and without accompanying picture*.
 - F. E. Toole, *Sound Reproduction: The Acoustics and Psychoacoustics of Loudspeakers and
   Rooms*, 3rd ed., Routledge 2018.
+- H. Kuttruff, *Room Acoustics*, 5th ed., Spon Press 2009.
+- M. Vorländer, S. Feistel, "Show your scattering coefficients", *Proc. Mtgs. Acoust.* 50, 015003,
+  2022.
+- T. J. Cox, P. D'Antonio, *Acoustic Absorbers and Diffusers*, 2nd ed., Taylor & Francis 2009.
 - M. R. Schroeder, K. H. Kuttruff, "On frequency response curves in rooms", *J. Acoust. Soc.
   Am.* 34(1), 1962.

@@ -169,7 +169,7 @@ fn new_furniture_kinds_have_expected_indices_physics_and_labels() {
     let chair = RoomObject::new(ObjectKind::Chair, 2.0, 3.0);
     assert!(chair.kind.blocks() && !chair.blocks_seat() && !chair.kind.supports_speaker());
 
-    const { assert!(BOOKSHELF.scattering > CABINET.scattering) };
+    const { assert!(BOOKSHELF.scattering[3] > CABINET.scattering[3]) };
     assert_eq!(GroupName::of(&[table, table]).plural(), "dining tables");
     assert_eq!(GroupName::of(&[chair, chair]).plural(), "chairs");
     let shelf = RoomObject::new(ObjectKind::Bookshelf, 1.0, 1.0);

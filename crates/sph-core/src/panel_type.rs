@@ -1,12 +1,13 @@
-//! Named panel types: absorption coefficients typed in from a test report, shared by any number
-//! of treatment objects ([`RoomObject::panel_type`]).
+//! Named panel types: absorption coefficients typed in from a test report, and scattering
+//! coefficients for a diffuser, shared by any number of treatment objects
+//! ([`RoomObject::panel_type`]).
 //!
 //! The values describe the panel mounted flush on its backing surface. A treatment object with a
-//! type takes its absorption from the type instead of the built-in table of its kind; its size
-//! and thickness stay geometry only.
+//! type takes its absorption from the type instead of the built-in table of its kind, and its
+//! scattering in every band the type has a value for; its size and thickness stay geometry only.
 //! As for a built-in panel, the values count on every exposed face of the piece, edges included.
 
-use crate::acoustics::{Bands, NB};
+use crate::acoustics::{Bands, BANDS_HZ, NB};
 use crate::planner::{Layout, RoomObject};
 use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
@@ -25,13 +26,34 @@ pub const PANEL_TYPE_OCTAVE_POINTS: [usize; NB] = [4, 7, 10, 13, 16, 19];
 pub const PANEL_TYPE_ALPHA_RANGE: (f64, f64) = (0.0, 1.5);
 /// The most absorption counted in a calculation, as for the built-in materials.
 pub const PANEL_TYPE_ALPHA_LIMIT: f64 = 0.99;
+/// Scattering of a pattern far smaller and far larger than the wavelength
+/// ([`PanelType::scattering_of_pattern`]).
+const PATTERN_SCATTERING: (f64, f64) = (0.10, 0.55);
+/// Smallest and largest pattern width the scattering can be estimated from, m.
+pub const PANEL_TYPE_PATTERN_RANGE_M: (f64, f64) = (0.01, 2.0);
+/// Mean scattering from 500 Hz to 4 kHz from which a panel type counts as a diffuser, and the
+/// scattering from which it works in a band. Our choice: the literature has no such limit, but
+/// smooth walls (about 0.02 to 0.1, Cox and D'Antonio,
+/// *Acoustic Absorbers and Diffusers*, 2nd ed., 2009, p. 415) lie well below it and purpose-made diffusers above it. It only
+/// decides about the note on the distance to the seat.
+const DIFFUSER_SCATTERING: f64 = 0.30;
 /// Highest id a type can have.
 pub const PANEL_TYPE_MAX_ID: u32 = i32::MAX as u32;
 /// First entry of the Panel type chooser: the absorption of the piece's kind, no panel type. A
 /// type cannot have it as its name (in any letter case).
 pub const PANEL_TYPE_BUILT_IN: &str = "Built-in";
+/// Name of the ready-made diffuser ([`Layout::add_basic_diffuser`]).
+pub const BASIC_DIFFUSER: &str = "Basic diffuser";
+/// Octave-band absorption and scattering of the ready-made diffuser: our round figures, no
+/// measurement, close to the maker's test values of a commercial diffuser 23 cm deep with wells
+/// (absorption within 0.03, scattering within 0.07). Cox and D'Antonio (*Acoustic Absorbers and
+/// Diffusers*, 2nd ed., 2009, p. 233) give 0.24 as the mean absorption of one 20 cm deep, with
+/// the most at 500 Hz. Published absorption differs widely, from about 0.05 to 1 (pp. 233 and
+/// 320), the highest partly from poor construction.
+const BASIC_DIFFUSER_BANDS: (Bands, Bands) =
+    ([0.20, 0.25, 0.30, 0.20, 0.20, 0.20], [0.10, 0.20, 0.40, 0.70, 0.75, 0.70]);
 
-/// A named set of absorption coefficients.
+/// A named set of absorption coefficients, and scattering coefficients if it has any.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(from = "SavedPanelType", into = "SavedPanelType")]
 pub struct PanelType {
@@ -41,6 +63,10 @@ pub struct PanelType {
     pub name: String,
     /// Absorption coefficient at each of [`PANEL_TYPE_HZ`] as typed, `None` where left blank.
     pub alpha: [Option<f64>; PANEL_TYPE_POINTS],
+    /// Scattering coefficient (ISO 17497-1) per octave band ([`BANDS_HZ`]) as typed, in the range
+    /// of an absorption coefficient ([`PANEL_TYPE_ALPHA_RANGE`]). `None` where left blank: the
+    /// band keeps the built-in scattering of the object's kind.
+    pub scattering: [Option<f64>; NB],
 }
 
 /// A [`PanelType`] as saved: only the values entered, each with its frequency.
@@ -57,6 +83,9 @@ struct SavedPanelType {
     /// `[Hz, absorption coefficient]`. An entry in a file that is not two numbers is skipped.
     #[serde(deserialize_with = "saved_points")]
     points: Vec<[f64; 2]>,
+    /// `[Hz, scattering coefficient]`, read as `points` are; not written if there are none.
+    #[serde(deserialize_with = "saved_points", skip_serializing_if = "Vec::is_empty")]
+    scattering: Vec<[f64; 2]>,
 }
 
 /// A value of any shape read from a file, kept only as far as a panel type's id, name or points
@@ -85,6 +114,14 @@ impl Loose {
                 _ => None,
             },
             _ => None,
+        }
+    }
+
+    /// The value as a list of points, without the entries that are not one.
+    fn points(&self) -> Vec<[f64; 2]> {
+        match self {
+            Loose::List(v) => v.iter().filter_map(Loose::point).collect(),
+            _ => Vec::new(),
         }
     }
 }
@@ -153,12 +190,9 @@ fn saved_name<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     })
 }
 
-/// [`SavedPanelType::points`] from a file.
+/// [`SavedPanelType::points`] or [`SavedPanelType::scattering`] from a file.
 fn saved_points<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<[f64; 2]>, D::Error> {
-    Ok(match Loose::deserialize(d)? {
-        Loose::List(v) => v.iter().filter_map(Loose::point).collect(),
-        _ => Vec::new(),
-    })
+    Ok(Loose::deserialize(d)?.points())
 }
 
 /// [`RoomObject::panel_type`] from a file: anything that is not a whole number from 1 to
@@ -210,29 +244,31 @@ impl<'de> Deserialize<'de> for SavedEntry {
                 Ok(SavedEntry(None))
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<SavedEntry, A::Error> {
-                let (mut id, mut name, mut points) = (0, String::new(), Vec::new());
-                let (mut seen_id, mut seen_name, mut seen_points, mut dup) = (false, false, false, false);
+                let mut saved = SavedPanelType::default();
+                let (mut seen_id, mut seen_name, mut seen_points, mut seen_scattering) = (false, false, false, false);
+                let mut dup = false;
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
                         "id" if !seen_id => {
                             seen_id = true;
-                            id = map.next_value::<Loose>()?.id().unwrap_or(0);
+                            saved.id = map.next_value::<Loose>()?.id().unwrap_or(0);
                         }
                         "name" if !seen_name => {
                             seen_name = true;
-                            name = match map.next_value::<Loose>()? {
+                            saved.name = match map.next_value::<Loose>()? {
                                 Loose::Text(s) => s,
                                 _ => String::new(),
                             };
                         }
                         "points" if !seen_points => {
                             seen_points = true;
-                            points = match map.next_value::<Loose>()? {
-                                Loose::List(v) => v.iter().filter_map(Loose::point).collect(),
-                                _ => Vec::new(),
-                            };
+                            saved.points = map.next_value::<Loose>()?.points();
                         }
-                        "id" | "name" | "points" => {
+                        "scattering" if !seen_scattering => {
+                            seen_scattering = true;
+                            saved.scattering = map.next_value::<Loose>()?.points();
+                        }
+                        "id" | "name" | "points" | "scattering" => {
                             dup = true;
                             let _ = map.next_value::<IgnoredAny>()?;
                         }
@@ -241,7 +277,7 @@ impl<'de> Deserialize<'de> for SavedEntry {
                         }
                     }
                 }
-                Ok(SavedEntry((!dup).then(|| SavedPanelType { id, name, points }.into())))
+                Ok(SavedEntry((!dup).then(|| saved.into())))
             }
         }
 
@@ -302,7 +338,8 @@ pub(crate) fn saved_types<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<PanelTy
 impl From<PanelType> for SavedPanelType {
     fn from(t: PanelType) -> Self {
         let points = PANEL_TYPE_HZ.iter().zip(t.alpha).filter_map(|(&hz, a)| a.map(|a| [hz, a])).collect();
-        Self { id: t.id, name: t.name, points }
+        let scattering = BANDS_HZ.iter().zip(t.scattering).filter_map(|(&hz, s)| s.map(|s| [hz, s])).collect();
+        Self { id: t.id, name: t.name, points, scattering }
     }
 }
 
@@ -310,14 +347,22 @@ impl From<SavedPanelType> for PanelType {
     /// Values at a frequency that is not one of [`PANEL_TYPE_HZ`] are dropped; values out of
     /// range are brought into it.
     fn from(s: SavedPanelType) -> Self {
-        let mut alpha = [None; PANEL_TYPE_POINTS];
-        for [hz, a] in s.points {
-            let at = PANEL_TYPE_HZ.iter().position(|&c| hz > 0.0 && (hz / c).ln().abs() < 0.06);
-            if let (Some(i), true) = (at, a.is_finite()) {
-                alpha[i] = Some(a.clamp(PANEL_TYPE_ALPHA_RANGE.0, PANEL_TYPE_ALPHA_RANGE.1));
+        fn at_centres<const N: usize>(points: &[[f64; 2]], centres: &[f64; N]) -> [Option<f64>; N] {
+            let mut out = [None; N];
+            for &[hz, v] in points {
+                let at = centres.iter().position(|&c| hz > 0.0 && (hz / c).ln().abs() < 0.06);
+                if let (Some(i), true) = (at, v.is_finite()) {
+                    out[i] = Some(v.clamp(PANEL_TYPE_ALPHA_RANGE.0, PANEL_TYPE_ALPHA_RANGE.1));
+                }
             }
+            out
         }
-        Self { id: s.id, name: s.name, alpha }
+        Self {
+            id: s.id,
+            name: s.name,
+            alpha: at_centres(&s.points, &PANEL_TYPE_HZ),
+            scattering: at_centres(&s.scattering, &BANDS_HZ),
+        }
     }
 }
 
@@ -326,13 +371,14 @@ impl From<SavedPanelType> for PanelType {
 pub struct NotAnAlpha;
 
 impl PanelType {
-    /// A type with `octave` at the six octave centres and every other frequency blank.
+    /// A type with `octave` at the six octave centres, every other frequency blank and no
+    /// scattering values.
     pub fn new(id: u32, name: &str, octave: Bands) -> Self {
         let mut alpha = [None; PANEL_TYPE_POINTS];
         for (&i, a) in PANEL_TYPE_OCTAVE_POINTS.iter().zip(octave) {
             alpha[i] = Some(a);
         }
-        Self { id, name: name.to_string(), alpha }
+        Self { id, name: name.to_string(), alpha, scattering: [None; NB] }
     }
 
     /// Whether the value at position `i` of [`PANEL_TYPE_HZ`] must be filled in.
@@ -340,7 +386,7 @@ impl PanelType {
         PANEL_TYPE_OCTAVE_POINTS.contains(&i)
     }
 
-    /// Whether `a` is an absorption coefficient a type accepts.
+    /// Whether `a` is an absorption or scattering coefficient a type accepts.
     pub fn accepts(a: f64) -> bool {
         a.is_finite() && (PANEL_TYPE_ALPHA_RANGE.0..=PANEL_TYPE_ALPHA_RANGE.1).contains(&a)
     }
@@ -349,7 +395,7 @@ impl PanelType {
     pub fn is_valid(&self) -> bool {
         (1..=PANEL_TYPE_MAX_ID).contains(&self.id)
             && PANEL_TYPE_OCTAVE_POINTS.iter().all(|&i| self.alpha[i].is_some())
-            && self.alpha.iter().flatten().all(|&a| Self::accepts(a))
+            && self.alpha.iter().chain(&self.scattering).flatten().all(|&a| Self::accepts(a))
     }
 
     /// Set (or with `None` blank) the value at position `i` of [`PANEL_TYPE_HZ`]. Refused
@@ -364,6 +410,16 @@ impl PanelType {
         }
         // Minus zero is zero.
         self.alpha[i] = value.map(|a| a + 0.0);
+        true
+    }
+
+    /// Set (or with `None` blank) the scattering coefficient of octave band `band`. Refused
+    /// (`false`, nothing changed) for a value out of range.
+    pub fn set_scattering(&mut self, band: usize, value: Option<f64>) -> bool {
+        if band >= NB || value.is_some_and(|s| !Self::accepts(s)) {
+            return false;
+        }
+        self.scattering[band] = value.map(|s| s + 0.0);
         true
     }
 
@@ -413,6 +469,50 @@ impl PanelType {
         self.octave_alpha_typed().map(|a| a.map(|v| v.clamp(0.0, PANEL_TYPE_ALPHA_LIMIT)))
     }
 
+    /// Scattering per octave band as the calculations use it: the values typed, limited to
+    /// [`PANEL_TYPE_ALPHA_LIMIT`], and `built_in` where there is none.
+    pub fn octave_scattering(&self, built_in: Bands) -> Bands {
+        std::array::from_fn(|b| self.scattering[b].map_or(built_in[b], |s| s.clamp(0.0, PANEL_TYPE_ALPHA_LIMIT)))
+    }
+
+    /// Whether the scattering typed makes the type a diffuser: from 500 Hz to 4 kHz it scatters
+    /// at least [`DIFFUSER_SCATTERING`] on average, blank bands counting as none.
+    pub fn is_diffuser(&self) -> bool {
+        let mean = self.octave_scattering([0.0; NB])[2..].iter().sum::<f64>() / (NB - 2) as f64;
+        // The sum of values typed with two decimals can come out just below the exact one.
+        mean >= DIFFUSER_SCATTERING - 1e-9
+    }
+
+    /// The lowest octave band, Hz, in which a diffuser works: where it scatters at least
+    /// [`DIFFUSER_SCATTERING`]. `None` for a type that is no diffuser.
+    pub fn diffuser_from_hz(&self) -> Option<f64> {
+        let scattering = self.octave_scattering([0.0; NB]);
+        let lowest = scattering.iter().position(|&s| s >= DIFFUSER_SCATTERING)?;
+        self.is_diffuser().then_some(BANDS_HZ[lowest])
+    }
+
+    /// A rough estimate of the scattering per octave band of a surface whose pattern repeats
+    /// every `width_m`, for a diffuser without test values. It rises with the frequency from 0.1
+    /// to 0.55 and is halfway where the pattern is half a wavelength wide: the best guess of
+    /// Vorländer and Feistel, "Show your scattering coefficients" (Proc. Mtgs. Acoust. 50,
+    /// 015003, 2022, p. 7), who give 0.5 to 0.6 as the upper end. They give no formula; the
+    /// exponent of 3 is ours, chosen to follow the example they draw (their Fig. 9) to about
+    /// 0.04. A deep purpose-made diffuser can scatter more than this at high frequencies, and a
+    /// pattern much shallower than it is wide scatters less. `None` for a width out of
+    /// [`PANEL_TYPE_PATTERN_RANGE_M`].
+    pub fn scattering_of_pattern(width_m: f64) -> Option<Bands> {
+        let (lo, hi) = PANEL_TYPE_PATTERN_RANGE_M;
+        if !(lo..=hi).contains(&width_m) {
+            return None;
+        }
+        let (small, large) = PATTERN_SCATTERING;
+        Some(BANDS_HZ.map(|f| {
+            let half_waves = 2.0 * width_m * f / crate::SPEED_OF_SOUND;
+            let s = small + (large - small) / (1.0 + half_waves.powi(-3));
+            (100.0 * s).round() / 100.0
+        }))
+    }
+
     /// Absorption at `f_hz` for modal damping: a straight line on a log-frequency axis between
     /// the values entered, falling as `f²` below the lowest of them and level above the highest,
     /// limited to [`PANEL_TYPE_ALPHA_LIMIT`].
@@ -452,7 +552,7 @@ pub(crate) fn report_type(id: u32) -> PanelType {
         0.09, 0.14, 0.14, 0.57, 0.64, 0.84, 1.08, 1.19, 1.22, 1.24, 1.24, 1.12, 1.15, 1.09, 1.07, 1.07, 1.03, 1.05,
         1.04, 1.04, 1.04,
     ];
-    PanelType { id, name: "Report".into(), alpha: values.map(Some) }
+    PanelType { id, name: "Report".into(), alpha: values.map(Some), scattering: [None; NB] }
 }
 
 impl Layout {
@@ -510,6 +610,35 @@ impl Layout {
         id
     }
 
+    /// The ready-made diffuser of the layout, as long as its name (with a number, if it got one)
+    /// and values are as they were added. A copy has a name of its own and is not it.
+    pub fn basic_diffuser(&self) -> Option<u32> {
+        let (alpha, scattering) = BASIC_DIFFUSER_BANDS;
+        let named = |name: &str| {
+            let number = name.strip_prefix(BASIC_DIFFUSER);
+            number.is_some_and(|n| n.is_empty() || n.strip_prefix(' ').is_some_and(|n| n.parse::<u32>().is_ok()))
+        };
+        let same = |t: &&PanelType| {
+            named(&t.name)
+                && **t == PanelType { scattering: scattering.map(Some), ..PanelType::new(t.id, &t.name, alpha) }
+        };
+        self.panel_types.iter().find(same).map(|t| t.id)
+    }
+
+    /// The id of the ready-made diffuser, a panel type with typical values for those who have no
+    /// test report. It is added if the layout does not have it, or has it with other values, and
+    /// can then be edited like any type.
+    pub fn add_basic_diffuser(&mut self) -> u32 {
+        if let Some(id) = self.basic_diffuser() {
+            return id;
+        }
+        let (alpha, scattering) = BASIC_DIFFUSER_BANDS;
+        let id = self.next_panel_type_id();
+        let name = self.free_panel_type_name(BASIC_DIFFUSER, None);
+        self.panel_types.push(PanelType { scattering: scattering.map(Some), ..PanelType::new(id, &name, alpha) });
+        id
+    }
+
     /// Add a copy of the panel type `id`, placed after it, and return the copy's id.
     pub fn duplicate_panel_type(&mut self, id: u32) -> Option<u32> {
         let at = self.panel_types.iter().position(|t| t.id == id)?;
@@ -535,6 +664,20 @@ impl Layout {
     /// Set or blank one value of the panel type `id` ([`PanelType::set_point`]).
     pub fn set_panel_type_point(&mut self, id: u32, i: usize, value: Option<f64>) -> bool {
         self.panel_types.iter_mut().find(|t| t.id == id).is_some_and(|t| t.set_point(i, value))
+    }
+
+    /// Set or blank one scattering value of the panel type `id` ([`PanelType::set_scattering`]).
+    pub fn set_panel_type_scattering(&mut self, id: u32, band: usize, value: Option<f64>) -> bool {
+        self.panel_types.iter_mut().find(|t| t.id == id).is_some_and(|t| t.set_scattering(band, value))
+    }
+
+    /// Replace the scattering values of the panel type `id` with those estimated from the width
+    /// of its pattern ([`PanelType::scattering_of_pattern`]).
+    pub fn estimate_panel_type_scattering(&mut self, id: u32, width_m: f64) -> bool {
+        let Some(estimate) = PanelType::scattering_of_pattern(width_m) else { return false };
+        let Some(t) = self.panel_types.iter_mut().find(|t| t.id == id) else { return false };
+        t.scattering = estimate.map(Some);
+        true
     }
 
     /// Delete the panel type `id`; the objects that used it go back to their built-in values.

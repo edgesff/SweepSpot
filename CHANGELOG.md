@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Added
+
+- **Diffusers as panel types**: a panel type can now have a scattering coefficient per octave band next to its absorption, typed from a test report or estimated from the width of the diffuser's pattern. For those without test values, **+ Basic diffuser** in the PANEL TYPE list adds one with typical values that can be edited. The 3D acoustics and the Early reflections score count the sound they scatter to the seat, and a note says when the seat is too close to a diffuser that is not on the ceiling: closer than 3 m (9′ 10″), or less for one that only scatters higher frequencies. `docs/PLANNER.md` lists which parts of the model come from the literature and which are our own choices. Types without scattering values work as before, and rooms saved without them load and save unchanged.
+
 ### Fixed
 
 - **Square-room playbook buttons**: **45° Corner**, **Offset**, **Seat only** and **+2nd Sub** no longer close the app.

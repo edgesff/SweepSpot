@@ -679,3 +679,282 @@ fn one_bad_entry_in_panel_types_does_not_wipe_valid_entries() {
     let names: Vec<&str> = lay.panel_types.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(names, ["Good one", "Good two"]);
 }
+
+/// A diffuser: the absorption of a hard panel, and scattering that rises with the frequency.
+fn diffuser(id: u32) -> PanelType {
+    let scattering = [0.15, 0.20, 0.40, 0.75, 0.80, 0.70].map(Some);
+    PanelType { scattering, ..PanelType::new(id, "Diffuser", [0.20, 0.25, 0.35, 0.25, 0.20, 0.20]) }
+}
+
+#[test]
+fn a_type_scatters_as_typed_and_as_its_kind_where_left_blank() {
+    let mut t = diffuser(1);
+    t.scattering[1] = None;
+    t.scattering[5] = Some(1.2);
+    let typed = left_wall_panel(Some(1));
+    let mat = material_of(&typed, std::slice::from_ref(&t)).unwrap();
+    assert_eq!(mat.scattering, [0.15, PANEL_10_MAT.scattering[1], 0.40, 0.75, 0.80, PANEL_TYPE_ALPHA_LIMIT]);
+    assert_eq!(mat.alpha, t.octave_alpha().unwrap());
+    // The first reflection off it is weaker by what each band scatters.
+    let level = |types: Vec<PanelType>| {
+        let lay = layout_with(vec![RoomObject { y: 0.0, d: 5.0, h: 2.2, ..typed }], types);
+        let a = simulate(&lay, &SimOptions::default(), &AtomicBool::new(false)).unwrap();
+        let hit = |r: &&crate::acoustics::EarlyReflection| matches!(r.surface, Surface::Object { index: 0, .. });
+        a.speakers[0].reflections.iter().find(hit).expect("a reflection off the panel").level_db
+    };
+    let (with, without) = (level(vec![t.clone()]), level(vec![PanelType { scattering: [None; NB], ..t }]));
+    for b in 0..NB {
+        let want = 10.0 * ((1.0 - mat.scattering[b]) / (1.0 - PANEL_10_MAT.scattering[b])).log10();
+        assert!((with[b] - without[b] - want).abs() < 1e-9, "band {b}: {} {} {want}", with[b], without[b]);
+    }
+}
+
+#[test]
+fn scattering_values_are_checked_as_absorption_values_are() {
+    let mut lay = layout_with(vec![], vec![PanelType::new(1, "A", [0.2; NB])]);
+    assert!(lay.set_panel_type_scattering(1, 0, Some(0.0)) && lay.set_panel_type_scattering(1, 5, Some(1.5)));
+    for bad in [-0.1, 1.51, f64::NAN, f64::INFINITY] {
+        assert!(!lay.set_panel_type_scattering(1, 0, Some(bad)), "{bad}");
+    }
+    assert!(!lay.set_panel_type_scattering(1, NB, Some(0.5)) && !lay.set_panel_type_scattering(2, 0, Some(0.5)));
+    assert_eq!(lay.panel_types[0].scattering, [Some(0.0), None, None, None, None, Some(1.5)]);
+    assert!(lay.set_panel_type_scattering(1, 0, None) && lay.panel_types[0].is_valid());
+    lay.panel_types[0].scattering[2] = Some(f64::NAN);
+    assert!(!lay.panel_types[0].is_valid());
+}
+
+#[test]
+fn scattering_is_saved_only_when_there_is_some() {
+    let mut lay = layout_with(vec![left_wall_panel(Some(1))], vec![diffuser(1), PanelType::new(2, "Plain", [0.2; NB])]);
+    lay.panel_types[0].scattering[1] = None;
+    let lay = reloaded(&lay);
+    let json = serde_json::to_string(&lay).unwrap();
+    assert!(
+        json.contains(r#""scattering":[[125.0,0.15],[500.0,0.4],[1000.0,0.75],[2000.0,0.8],[4000.0,0.7]]"#),
+        "{json}"
+    );
+    assert_eq!(json.matches("scattering").count(), 1, "{json}");
+    let loaded: Layout = serde_json::from_str(&json).unwrap();
+    assert_eq!(loaded.panel_types, lay.panel_types);
+    assert_eq!(serde_json::to_string(&loaded).unwrap(), json);
+
+    // Values that are not two numbers, not at an octave band or out of range do not fail the file.
+    let octaves = "[[125,0.2],[250,0.5],[500,0.8],[1000,0.9],[2000,0.85],[4000,0.8]]";
+    let odd = |scattering: &str| {
+        let types = format!(r#"[{{"id":1,"name":"A","points":{octaves},"scattering":{scattering}}}]"#);
+        let mut lay: Layout = serde_json::from_str(&hand_edited(&lay, &types, "1")).unwrap();
+        lay.clamp_into_room();
+        lay.panel_types[0].scattering
+    };
+    for nothing in ["null", "0.5", "\"0.5\"", "{}", "[]", "[0.5, null, [500], [315, 0.5]]"] {
+        assert_eq!(odd(nothing), [None; NB], "{nothing}");
+    }
+    assert_eq!(odd("[[500, 0.4], [1000, 7], [2000, -1]]"), [None, None, Some(0.4), Some(1.5), Some(0.0), None]);
+}
+
+#[test]
+fn scattering_can_be_estimated_from_the_width_of_the_pattern() {
+    // Halfway from 0.10 to 0.55 where the pattern is half a wavelength wide, rising throughout.
+    let half_wave = crate::SPEED_OF_SOUND / 1000.0 / 2.0;
+    let s = PanelType::scattering_of_pattern(half_wave).unwrap();
+    assert!((s[3] - 0.325).abs() <= 0.0051, "{s:?}");
+    assert!(s.windows(2).all(|w| w[1] > w[0]) && s[0] < 0.12 && s[5] > 0.50 && s[5] < 0.55, "{s:?}");
+    // The example for 15 cm in Fig. 9 of the paper, read by eye at 500 Hz to 4 kHz.
+    let drawn = [0.115, 0.30, 0.48, 0.50];
+    let ours = PanelType::scattering_of_pattern(0.15).unwrap();
+    assert!(ours[2..].iter().zip(drawn).all(|(a, b)| (a - b).abs() < 0.045), "{ours:?}");
+    // A pattern twice as wide does the same an octave lower.
+    let wide = PanelType::scattering_of_pattern(2.0 * half_wave).unwrap();
+    assert_eq!(wide[..5], s[1..]);
+
+    let mut lay = layout_with(vec![], vec![diffuser(1)]);
+    for bad in [0.0, -0.1, 0.009, 2.1, f64::NAN, f64::INFINITY] {
+        assert!(!lay.estimate_panel_type_scattering(1, bad), "{bad}");
+    }
+    assert!(!lay.estimate_panel_type_scattering(2, half_wave));
+    assert_eq!(lay.panel_types[0], diffuser(1));
+    assert!(lay.estimate_panel_type_scattering(1, half_wave));
+    assert_eq!(lay.panel_types[0].scattering, s.map(Some));
+}
+
+#[test]
+fn a_seat_close_to_a_diffuser_gets_a_note() {
+    let note = |y: f64, t: PanelType, disabled: bool| {
+        // A panel in the middle of the back wall, and the seat in front of it.
+        let panel = RoomObject {
+            panel_type: Some(1),
+            disabled,
+            ..RoomObject::sized(ObjectKind::Panel10, 1.8, room().length - 0.1, 1.2, 0.1)
+        };
+        let mut lay = layout_with(vec![panel], vec![t]);
+        lay.seat.y = y;
+        let a = simulate(&lay, &SimOptions::default(), &AtomicBool::new(false)).unwrap();
+        a.tips.into_iter().find(|t| t.text.contains("diffuser ("))
+    };
+    let room_length = room().length;
+    let near = note(room_length - 1.3, diffuser(1), false).expect("a note");
+    assert!(near.text.starts_with("The seat is 120 cm from the diffuser (Diffuser). About 300 cm"), "{}", near.text);
+    assert_eq!(near.kind, crate::planner::TipKind::Info);
+    assert!(note(room_length - 1.3, diffuser(1), true).is_none(), "disabled");
+    assert!(note(room_length - 1.3, PanelType::new(1, "Plain", [0.2; NB]), false).is_none(), "not a diffuser");
+    assert!(note(room_length - 3.2, diffuser(1), false).is_none(), "far enough");
+    // One that works from 1 kHz up: 1.5 m is enough.
+    let high = || PanelType { scattering: [0.0, 0.0, 0.1, 0.6, 0.8, 0.7].map(Some), ..diffuser(1) };
+    let near = note(room_length - 1.3, high(), false).expect("a note");
+    assert!(near.text.contains("About 150 cm") && near.detail.contains("here 1000 Hz"), "{near:?}");
+    assert!(note(room_length - 1.8, high(), false).is_none() && note(room_length - 1.8, diffuser(1), false).is_some());
+    let from = |s: [f64; NB]| PanelType { scattering: s.map(Some), ..diffuser(1) }.diffuser_from_hz();
+    assert_eq!(from([0.1, 0.4, 0.5, 0.6, 0.7, 0.7]), Some(250.0));
+    assert_eq!(from([0.1, 0.1, 0.1, 0.2, 0.8, 0.6]), Some(2000.0));
+    assert_eq!(from([0.1, 0.1, 0.4, 0.2, 0.2, 0.2]), None, "no diffuser");
+    // Never more than 3 m, also for one that works from 250 Hz up.
+    let low = PanelType { scattering: [0.1, 0.4, 0.5, 0.6, 0.7, 0.7].map(Some), ..diffuser(1) };
+    assert!(note(room_length - 3.2, low, false).is_none());
+
+    // Of two, the one closer for its distance: 1.5 of 3 m rather than 1.2 of 1.5 m.
+    let piece = |id: u32, y: f64| RoomObject {
+        panel_type: Some(id),
+        ..RoomObject::sized(ObjectKind::Panel10, 1.8, y, 1.2, 0.1)
+    };
+    let types = vec![diffuser(1), PanelType { name: "High".into(), id: 2, ..high() }];
+    let mut lay = layout_with(vec![piece(1, room_length - 0.1), piece(2, room_length - 2.9)], types);
+    lay.seat.y = room_length - 1.6;
+    let a = simulate(&lay, &SimOptions::default(), &AtomicBool::new(false)).unwrap();
+    let tip = a.tips.iter().find(|t| t.text.contains("diffuser (")).unwrap();
+    assert!(tip.text.starts_with("The seat is 150 cm from the diffuser (Diffuser)"), "{}", tip.text);
+    assert!(diffuser(1).is_diffuser() && !report_type(1).is_diffuser());
+}
+
+#[test]
+fn the_basic_diffuser_is_added_once_and_can_be_edited() {
+    let mut lay = layout_with(Vec::new(), Vec::new());
+    let id = lay.add_basic_diffuser();
+    let t = lay.panel_type(id).unwrap().clone();
+    assert!(t.is_valid() && t.is_diffuser() && t.label() == BASIC_DIFFUSER);
+    assert_eq!((lay.add_basic_diffuser(), lay.basic_diffuser()), (id, Some(id)));
+    // Saved and read like any type.
+    let back = reloaded(&lay);
+    assert_eq!((back.panel_types.last(), back.basic_diffuser()), (Some(&t), Some(id)));
+    // With other values it is the user's own type, and the next one gets a number.
+    assert!(lay.set_panel_type_scattering(id, 3, Some(0.5)) && lay.basic_diffuser().is_none());
+    let next = lay.add_basic_diffuser();
+    assert_eq!(lay.panel_type(next).unwrap().label(), "Basic diffuser 2");
+    assert_eq!(lay.basic_diffuser(), Some(next));
+}
+
+/// The note on the distance to a diffuser, if the layout gets one.
+fn diffuser_note(lay: &Layout) -> Option<String> {
+    let a = simulate(lay, &SimOptions::default(), &AtomicBool::new(false)).unwrap();
+    a.tips.into_iter().find(|t| t.text.contains("diffuser (")).map(|t| t.text)
+}
+
+#[test]
+fn a_ceiling_diffuser_gets_no_note_and_hides_no_other() {
+    let above = |lay: &Layout| RoomObject {
+        panel_type: Some(1),
+        ..RoomObject::ceiling_panel(ObjectKind::Panel10, lay.seat.x, lay.seat.y, true)
+    };
+    let mut lay = layout_with(vec![], vec![diffuser(1), PanelType { name: "Wall one".into(), ..diffuser(2) }]);
+    lay.objects = vec![above(&lay)];
+    assert_eq!(diffuser_note(&lay), None);
+    // One on the wall behind the seat, farther away than the one above it.
+    lay.seat.y = room().length - 2.2;
+    let wall = RoomObject::sized(ObjectKind::Panel10, 1.8, room().length - 0.1, 1.2, 0.1);
+    lay.objects = vec![above(&lay), RoomObject { panel_type: Some(2), ..wall }];
+    let text = diffuser_note(&lay).expect("a note");
+    assert!(text.starts_with("The seat is 210 cm from the diffuser (Wall one)"), "{text}");
+    // The air gap behind a panel brings its front closer.
+    lay.objects[1].air_gap = Some(0.10);
+    assert!(diffuser_note(&lay).unwrap().starts_with("The seat is 200 cm"));
+}
+
+#[test]
+fn a_diffuser_behind_a_wall_gets_no_note() {
+    use crate::room::{Bay, CutoutCorner, Footprint, RidgeAxis, SlopeWall};
+    let wall = |x: f64, w: f64, h: f64| RoomObject {
+        h,
+        ..RoomObject::sized(ObjectKind::Wall, x, room().length - 0.8, w, 0.1)
+    };
+    let behind_from = |x: f64, walls: Vec<RoomObject>| {
+        let panel = RoomObject::sized(ObjectKind::Panel10, 1.65, room().length - 0.1, 1.2, 0.1);
+        let mut objects = vec![RoomObject { panel_type: Some(1), ..panel }];
+        objects.extend(walls);
+        let mut lay = layout_with(objects, vec![diffuser(1)]);
+        (lay.seat.x, lay.seat.y) = (x, room().length - 1.6);
+        diffuser_note(&lay)
+    };
+    let behind = |walls: Vec<RoomObject>| behind_from(2.25, walls);
+    assert!(behind(vec![]).is_some());
+    assert_eq!(behind(vec![wall(0.0, 4.5, 0.0)]), None);
+    // One that is switched off, or that the seat looks over, hides nothing.
+    assert!(behind(vec![RoomObject { disabled: true, ..wall(0.0, 4.5, 0.0) }]).is_some());
+    assert!(behind(vec![wall(0.0, 4.5, 0.6)]).is_some());
+    // One that hides only the near end of it: the distance is the one to the part in view.
+    let (whole, part) = (behind_from(1.0, vec![]).unwrap(), behind_from(1.0, vec![wall(1.2, 0.3, 0.0)]).unwrap());
+    assert!(whole.starts_with("The seat is 163 cm") && part.starts_with("The seat is 178 cm"), "{whole} {part}");
+    // Two that meet in the middle leave no gap; a doorway between two shows a part of it.
+    assert_eq!(behind(vec![wall(0.0, 2.25, 0.0), wall(2.25, 2.25, 0.0)]), None);
+    assert!(behind(vec![wall(0.0, 1.9, 0.0), wall(2.1, 2.4, 0.0)]).is_some());
+    // A narrow one right in front of it leaves both ends in view.
+    let ends = behind(vec![wall(2.1, 0.3, 0.0)]).unwrap();
+    assert!(ends.starts_with("The seat is 153 cm"), "{ends}");
+
+    // In the back wing of an L-shaped room, on the side of the wall that faces the wing.
+    let in_wing = |x: f64| {
+        let panel = RoomObject::sized(ObjectKind::Panel10, 2.4, 4.0, 0.1, 1.2);
+        let mut lay = layout_with(vec![RoomObject { panel_type: Some(1), ..panel }], vec![diffuser(1)]);
+        let corner = CutoutCorner::BackRight;
+        lay.room = room().with_footprint(Footprint::LShape { corner, cut_width: 2.0, cut_length: 2.5 });
+        (lay.seat.x, lay.seat.y) = (x, 3.0);
+        diffuser_note(&lay)
+    };
+    assert!(in_wing(1.5).is_some());
+    assert_eq!(in_wing(4.0), None);
+
+    // High on the wall above the opening of a bay with a lower ceiling, on the side of the room:
+    // the wall hides it from a seat in the bay, unless it hangs low enough to be seen under it.
+    let gable = RoomDims::gable(4.5, 6.6, 2.4, 3.6, RidgeAxis::FrontToBack).with_bay(Some(Bay::new(SlopeWall::Back)));
+    let (opening, _) = gable.bay_headers()[0];
+    let above_opening = |bottom: f64, seat_from_wall: f64| {
+        let panel = RoomObject::sized(ObjectKind::Panel5, 2.05, opening.y0 - 0.05, 0.4, 0.05);
+        let panel = RoomObject { panel_type: Some(1), h: 0.2, bottom: Some(bottom), ..panel };
+        let mut lay = layout_with(vec![panel], vec![diffuser(1)]);
+        lay.room = gable;
+        (lay.seat.x, lay.seat.y) = (2.25, opening.y0 + seat_from_wall);
+        diffuser_note(&lay)
+    };
+    assert!(above_opening(3.25, -1.0).is_some());
+    assert_eq!(above_opening(3.25, 0.5), None);
+    assert!(above_opening(2.97, 0.5).is_some());
+}
+
+#[test]
+fn a_mean_scattering_of_exactly_the_limit_makes_a_diffuser() {
+    let is = |s: [f64; 4]| {
+        let scattering = [0.0, 0.0, s[0], s[1], s[2], s[3]].map(Some);
+        PanelType { scattering, ..diffuser(1) }.is_diffuser()
+    };
+    // Their sum comes out just below 1.2.
+    assert!([0.10, 0.24, 0.29, 0.57].iter().sum::<f64>() < 1.2);
+    assert!(is([0.10, 0.24, 0.29, 0.57]) && is([0.30; 4]));
+    assert!(!is([0.10, 0.24, 0.29, 0.56]));
+    // One that works only from 4 kHz up.
+    let high = PanelType { scattering: [0.1, 0.1, 0.25, 0.25, 0.25, 0.5].map(Some), ..diffuser(1) };
+    assert_eq!(high.diffuser_from_hz(), Some(4000.0));
+}
+
+#[test]
+fn a_copy_of_the_basic_diffuser_is_a_type_of_its_own() {
+    let mut lay = layout_with(Vec::new(), Vec::new());
+    let id = lay.add_basic_diffuser();
+    let copy = lay.duplicate_panel_type(id).unwrap();
+    assert_eq!(lay.panel_type(copy).unwrap().scattering, lay.panel_type(id).unwrap().scattering);
+    assert!(lay.set_panel_type_scattering(id, 3, Some(0.5)));
+    assert_eq!(lay.basic_diffuser(), None);
+    let next = lay.add_basic_diffuser();
+    assert!(next != id && next != copy);
+    assert_eq!(
+        (lay.panel_type(next).unwrap().label().as_str(), lay.basic_diffuser()),
+        ("Basic diffuser 2", Some(next))
+    );
+}

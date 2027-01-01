@@ -1,14 +1,22 @@
 //! Spatial Clarity C50 maps, surface labels, reverberation targets, and plain-language tips.
 
 use super::{
-    barrier_loss_db, db, dir_mean, dist, dot, mid, p3, safe_room, sub, unit3, Acoustics, Bands, EarlyReflection, Scene,
-    Surface, WallDetour, AIR_M, B2K, B4K, BANDS_HZ, C, FLOOR, MID, PANELS, PANEL_Z_M, RUG, SOFA, V3, WALLS,
+    barrier_loss_db, db, dir_mean, dist, dot, lerp3, mid, p3, safe_room, sub, unit3, Acoustics, Bands, EarlyReflection,
+    Scene, Surface, WallDetour, AIR_M, B2K, B4K, BANDS_HZ, C, FLOOR, MID, PANELS, PANEL_Z_M, RUG, SOFA, V3, WALLS,
 };
 use crate::planner::{speaker_axis_3d, LabTopic, Layout, ObjectKind, PlannedSpeaker, Tip, TipKind, Wall};
 use crate::sim::directivity;
 use crate::units::len;
 use std::f64::consts::PI;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// How far a seat should be from a diffuser that works from `from_hz` up, m. Cox and D'Antonio
+/// (*Acoustic Absorbers and Diffusers*, 2nd ed., 2009, p. 46) recommend at least three
+/// wavelengths, which they put at 3 m for diffusers that work from 300 to 500 Hz up. So it is 3 m
+/// up to the 500 Hz octave band, and for each octave higher half of that, as the wavelength is.
+fn diffuser_distance_m(from_hz: f64) -> f64 {
+    3.0 * (500.0 / from_hz).min(1.0)
+}
 
 /// What the clarity map needs of the room: per main speaker its position and aim, and per band
 /// the Eyring reverberation time and effective absorption area `A_eff = 0.161·V/T = −S ln(1−ᾱ_s) + A_vol`, m².
@@ -279,6 +287,7 @@ pub(super) fn tips(layout: &Layout, scene: &Scene, a: &Acoustics) -> Vec<Tip> {
         return Vec::new();
     }
     push_occlusion_and_furniture_tips(layout, a, &mut items);
+    push_diffuser_tip(layout, scene, &mut items);
     push_reverb_tips(layout, scene, a, &mut items);
     items.sort_by(|a, b| b.0.total_cmp(&a.0));
     items.into_iter().take(4).map(|(_, t)| t).collect()
@@ -426,6 +435,86 @@ fn push_occlusion_and_furniture_tips(layout: &Layout, a: &Acoustics, items: &mut
         }
         items.push((85.0, tip));
     }
+}
+
+/// Whether a wall stands between `a` and `b`: one of the room, or one placed in it.
+fn walled_off(layout: &Layout, scene: &Scene, a: V3, b: V3) -> bool {
+    scene.wall_blocked(a, b)
+        || scene.header_blocked(a, b)
+        || scene.obstacles.iter().any(|o| {
+            // A hair wider than drawn, so that two walls that touch leave no gap.
+            let (lo, hi) = ([o.lo[0] - 1e-6, o.lo[1] - 1e-6, o.lo[2]], [o.hi[0] + 1e-6, o.hi[1] + 1e-6, o.hi[2]]);
+            layout.objects.get(o.object).is_some_and(|w| w.kind == ObjectKind::Wall)
+                && super::obb::obb_detour_m(a, b, lo, hi, o.yaw_rad).is_some()
+        })
+}
+
+/// Distance from `seat` to the nearest part of the box `[lo, hi]` that no wall hides, m; `None`
+/// where walls hide all of it. Where its nearest point is hidden, it looks at points of the box up
+/// to 10 cm apart.
+fn distance_in_view(layout: &Layout, scene: &Scene, seat: V3, lo: V3, hi: V3, yaw: f64) -> Option<f64> {
+    use super::obb::{obb_nearest, obb_point};
+    // From just inside the piece: its back can lie in the very plane of the wall.
+    let in_view = |p: V3| !walled_off(layout, scene, seat, lerp3(p, lerp3(lo, hi, 0.5), 0.01));
+    let nearest = obb_nearest(seat, lo, hi, yaw);
+    if in_view(nearest) {
+        return Some(dist(seat, nearest));
+    }
+    let n: [usize; 3] = std::array::from_fn(|i| ((hi[i] - lo[i]) / 0.1).ceil().clamp(2.0, 40.0) as usize);
+    let part = |i: usize, axis: usize| i as f64 / n[axis] as f64;
+    (0..=n[0])
+        .flat_map(|i| (0..=n[1]).flat_map(move |j| (0..=n[2]).map(move |k| (i, j, k))))
+        .map(|(i, j, k)| obb_point([part(i, 0), part(j, 1), part(k, 2)], lo, hi, yaw))
+        .filter(|&p| in_view(p))
+        .map(|p| dist(seat, p))
+        .min_by(f64::total_cmp)
+}
+
+/// Says when the seat is closer than [`diffuser_distance_m`] to a piece whose type is a diffuser
+/// ([`crate::panel_type::PanelType::diffuser_from_hz`]): the one it is closest to for its
+/// distance. A ceiling panel gets no note, as the seat cannot be moved away from the ceiling,
+/// nor does a piece behind a wall.
+fn push_diffuser_tip(layout: &Layout, scene: &Scene, items: &mut Vec<(f64, Tip)>) {
+    use crate::planner::{TipAction, TipSpotlight};
+    let room = safe_room(layout.room);
+    let seat = p3(room.clamp(layout.seat, 0.05));
+    let closest = layout
+        .objects
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| !o.is_ceiling_panel())
+        .filter_map(|(k, o)| {
+            let from_hz = layout.panel_type_of(o)?.diffuser_from_hz()?;
+            let (lo, hi, yaw) = super::obstacle_obb(room, o)?;
+            Some((k, from_hz, distance_in_view(layout, scene, seat, lo, hi, yaw)?))
+        })
+        .filter(|&(_, from_hz, distance)| distance < diffuser_distance_m(from_hz))
+        .min_by(|a, b| (a.2 / diffuser_distance_m(a.1)).total_cmp(&(b.2 / diffuser_distance_m(b.1))));
+    let Some((k, from_hz, distance)) = closest else { return };
+    items.push((
+        52.0,
+        Tip::new(
+            TipKind::Info,
+            format!(
+                "The seat is {} from the diffuser ({}). About {} or more is recommended.",
+                len(distance),
+                object_label(layout, k),
+                len(diffuser_distance_m(from_hz)),
+            ),
+            format!(
+                "Close to a diffuser the sound from its parts has not yet blended, which can colour the tone. The \
+                 distance goes by the lowest octave band in which it scatters 0.30 or more, here {from_hz:.0} Hz: a \
+                 diffuser that only scatters higher frequencies can be closer.",
+            ),
+        )
+        .with_topic(LabTopic::AbsorptionVsDiffusion)
+        .with_spotlight(TipSpotlight { seat: true, objects: vec![k], ..Default::default() })
+        .with_action(TipAction::SelectObject {
+            object: k,
+            open_props: true,
+            label: format!("Select {}", layout.object_display_name(k)),
+        }),
+    ));
 }
 
 fn push_reverb_tips(layout: &Layout, scene: &Scene, a: &Acoustics, items: &mut Vec<(f64, Tip)>) {

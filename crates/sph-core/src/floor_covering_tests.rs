@@ -273,7 +273,7 @@ fn the_floor_reflection_meets_the_covering_or_the_rug_on_it() {
         // Weaker than off the hard floor by what the covering absorbs and scatters.
         let mat = covering.material();
         for (b, (&a, &fl)) in alpha.iter().zip(&FLOOR.alpha).enumerate() {
-            let kept = (1.0 - a) * (1.0 - mat.scattering) / ((1.0 - fl) * (1.0 - FLOOR.scattering));
+            let kept = (1.0 - a) * (1.0 - mat.scattering[b]) / ((1.0 - fl) * (1.0 - FLOOR.scattering[b]));
             assert!((f.level_db[b] - f_hard.level_db[b] - 10.0 * kept.log10()).abs() < 1e-9, "{covering:?} {b}");
         }
         // A rug under the reflection point: the rug as it absorbs on that covering.
