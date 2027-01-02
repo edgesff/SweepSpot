@@ -255,7 +255,8 @@ fn write_objects(svg: &mut String, layout: &Layout, tf: &Transform, pal: &Palett
         }
         let _ = writeln!(svg, "<g{attrs}>");
         let dash = if obj.disabled { " stroke-dasharray=\"5,3\"" } else { "" };
-        draw_object_shape(svg, obj, [rx, ry, rw, rd], dash, pal);
+        let is_diffuser = layout.panel_type_of(obj).is_some_and(|t| t.is_diffuser());
+        draw_object_shape(svg, obj, [rx, ry, rw, rd], dash, pal, is_diffuser);
         if include_labels && rw.max(rd) >= 20.0 {
             let label = xml_escape(&layout.object_short_label_in(idx, false));
             if !label.is_empty() {
@@ -330,7 +331,8 @@ fn write_speakers(svg: &mut String, layout: &Layout, tf: &Transform, pal: &Palet
         if include_labels {
             let label = xml_escape(&layout.speaker_short_label(i));
             if !label.is_empty() {
-                let _ = writeln!(svg, "<text x=\"{ax0:.2}\" y=\"{:.2}\" text-anchor=\"middle\" font-size=\"10.5\" font-weight=\"600\" fill=\"{}\">{label}</text>", ay0 - 11.0, pal.text);
+                let min_y = poly.iter().map(|p| p[1]).fold(spy.min(spy + dir.1 * arrow_m), f64::min);
+                let _ = writeln!(svg, "<text x=\"{ax0:.2}\" y=\"{:.2}\" text-anchor=\"middle\" font-size=\"10.5\" font-weight=\"600\" fill=\"{}\">{label}</text>", tf.py(min_y) - 6.0, pal.text);
             }
         }
         svg.push_str("</g>\n");
@@ -635,5 +637,19 @@ mod tests {
         .unwrap();
         assert_eq!(both["height_px"], expected_svg_h);
         assert_eq!(both["png_height_px"], expected_png_h);
+    }
+
+    #[test]
+    fn renders_diffuser_distinctly_from_absorber() {
+        let mut layout = Layout::preset(RoomDims::new(4.5, 6.0, 2.6), LayoutPreset::Stereo);
+        let diff_id = layout.add_basic_diffuser();
+        let mut diff_panel = RoomObject::sized(ObjectKind::Panel10, 1.65, 5.9, 1.2, 0.1);
+        diff_panel.panel_type = Some(diff_id);
+        let abs_panel = RoomObject::sized(ObjectKind::Panel10, 0.0, 2.0, 0.1, 1.2);
+        layout.objects.extend([diff_panel, abs_panel]);
+        let svg = render_room_svg_string(&layout, &PreviewOptions::default());
+        assert!(svg.contains(LIGHT.dif_f) && svg.contains(LIGHT.dif_s), "missing diffuser palette");
+        assert!(svg.contains(LIGHT.pan_f) && svg.contains(LIGHT.pan_s), "missing absorber palette");
+        assert_eq!(svg.matches(&format!("stroke=\"{}\" stroke-width=\"1\" opacity=\"0.65\"", LIGHT.dif_s)).count(), 4);
     }
 }

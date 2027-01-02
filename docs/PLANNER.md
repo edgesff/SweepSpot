@@ -170,7 +170,7 @@ from the 500 Hz octave band or lower, and half of that for each octave higher (1
 diffuser that scatters in one plane only is treated as one that scatters in all directions.
 
 Scattered sound is taken off the first reflection. The reverberation counts it for every surface.
-The Early reflections score counts it for treatment whose panel type has scattering values: the
+The Early reflections score counts it for treatment whose panel type sets scattering in 1–4 kHz: the
 faces of the piece are divided into patches of about 30 cm, and each sends the seat its share after
 Lambert's cosine law (Kuttruff 2009, eqn 4.22), at its own delay. What arrives within 1 ms counts
 as one arrival, together with the strongest mirrored reflection of that time. The small scattered

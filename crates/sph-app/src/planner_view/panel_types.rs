@@ -15,7 +15,7 @@ use std::rc::Rc;
 pub(super) const BUILT_IN: &str = sph_core::panel_type::PANEL_TYPE_BUILT_IN;
 
 /// Last entry of the chooser: adds the ready-made diffuser ([`Layout::add_basic_diffuser`]).
-const ADD_BASIC: &str = "+ Basic diffuser";
+const ADD_BASIC: &str = sph_core::panel_type::PANEL_TYPE_ADD_BASIC;
 
 /// What the chooser and the editor show.
 #[derive(Clone, Debug, Default, PartialEq)]

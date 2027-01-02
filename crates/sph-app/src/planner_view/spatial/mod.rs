@@ -393,7 +393,16 @@ impl Scene {
             for (p, color) in [(from, direct), (seat, direct), (via, orange)] {
                 mesh.dot(p, 4.2, color);
             }
-            tag(via, if self.layer == 2 { 18. } else { -18. }, -1, format!("+{:.1} ms", r.delay_ms), 0xb74d0b);
+            let tag_dy = if projection.side && self.layer == 1 {
+                22.
+            } else if projection.side && self.layer == 2 {
+                -20.
+            } else if self.layer == 2 {
+                18.
+            } else {
+                -18.
+            };
+            tag(via, tag_dy, -1, format!("+{:.1} ms", r.delay_ms), 0xb74d0b);
             let name = l.speaker_display_name(r.speaker);
             let surface = acoustics::describe_surface(l, r);
             v.set_path_title(

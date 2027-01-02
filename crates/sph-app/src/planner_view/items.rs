@@ -326,7 +326,10 @@ pub(super) fn build_items_with_locks(
             }
         };
         let (gap_x, gap_y) = plan_gap_offset(layout.room, o);
-        let color = if o.kind.is_treatment() {
+        let is_diffuser = layout.panel_type_of(o).is_some_and(sph_core::panel_type::PanelType::is_diffuser);
+        let color = if is_diffuser {
+            Color::from_rgb_u8(139, 92, 246)
+        } else if o.kind.is_treatment() {
             Color::from_rgb_u8(16, 185, 129)
         } else if o.kind == ObjectKind::Rug {
             Color::from_rgb_u8(217, 119, 6)
@@ -360,6 +363,7 @@ pub(super) fn build_items_with_locks(
             gap_y: gap_y as f32,
             ceiling: o.is_overhead(),
             ceiling_soffit: o.is_ceiling_soffit(),
+            diffuser: is_diffuser,
             disabled: o.disabled,
             open: o.kind == ObjectKind::Door && o.open,
             side_wall,

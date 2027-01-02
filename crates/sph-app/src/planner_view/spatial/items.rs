@@ -67,7 +67,7 @@ fn interior_wall(m: &mut Mesh, o: &RoomObject, color: Option<Vec3>) -> Block {
     b
 }
 
-fn object(m: &mut Mesh, o: &RoomObject, color: Option<Vec3>) -> Block {
+fn object(m: &mut Mesh, o: &RoomObject, color: Option<Vec3>, is_diffuser: bool) -> Block {
     let o = o.clamped(m.room);
     if o.kind == ObjectKind::Wall {
         return interior_wall(m, &o, color);
@@ -214,27 +214,44 @@ fn object(m: &mut Mesh, o: &RoomObject, color: Option<Vec3>) -> Block {
         ObjectKind::Opening => return opening_frame(m, &o, color),
         ObjectKind::Door => return openings::door(m, &o, b, color),
         ObjectKind::Window => return openings::window(m, &o, color),
-        _ => {
-            // Where it stands: a wall panel with an air gap is off its wall by the gap, a
-            // ceiling panel or ceiling–wall soffit hangs under the ceiling.
-            let (lo, hi) = mounting(m.room, &o).panel;
-            let panel = if o.is_rotated() {
-                let cx = 0.5 * (lo[0] + hi[0]) as f32;
-                let cy = 0.5 * (lo[1] + hi[1]) as f32;
-                let (s, c) = (o.yaw_rad() as f32).sin_cos();
-                Block::oriented(
-                    vec3(cx, cy, lo[2] as f32),
-                    vec3(-s, c, 0.),
-                    vec3((hi[0] - lo[0]) as f32, (hi[1] - lo[1]) as f32, (hi[2] - lo[2]) as f32),
-                )
-            } else {
-                Block::aligned(Vec3::from_array(lo.map(|x| x as f32)), Vec3::from_array(hi.map(|x| x as f32)))
-            };
-            m.block_mat(panel, color.unwrap_or(rgb(0x3f9686)), MAT_ACOUSTIC);
-            return panel;
-        }
+        _ => return treatment_panel(m, &o, color, is_diffuser),
     }
     b
+}
+
+fn treatment_panel(m: &mut Mesh, o: &RoomObject, color: Option<Vec3>, is_diffuser: bool) -> Block {
+    let (lo, hi) = mounting(m.room, o).panel;
+    let panel = if o.is_rotated() {
+        let (cx, cy) = (0.5 * (lo[0] + hi[0]) as f32, 0.5 * (lo[1] + hi[1]) as f32);
+        let (s, c) = (o.yaw_rad() as f32).sin_cos();
+        let dims = vec3((hi[0] - lo[0]) as f32, (hi[1] - lo[1]) as f32, (hi[2] - lo[2]) as f32);
+        Block::oriented(vec3(cx, cy, lo[2] as f32), vec3(-s, c, 0.), dims)
+    } else {
+        Block::aligned(Vec3::from_array(lo.map(|x| x as f32)), Vec3::from_array(hi.map(|x| x as f32)))
+    };
+    let base = color.unwrap_or_else(|| rgb(if is_diffuser { 0x7c63b8 } else { 0x3f9686 }));
+    m.block_mat(panel, base, MAT_ACOUSTIC);
+    if is_diffuser {
+        let wide_u = panel.width.length() >= panel.depth.length();
+        for k in 0..5 {
+            let a0 = 0.08 + k as f32 * 0.175;
+            let a1 = a0 + 0.095;
+            let rib = if k % 2 == 0 { base * 0.72 } else { base * 1.14 };
+            let box_part = if o.is_ceiling_panel() {
+                if wide_u {
+                    panel.section([a0, a1], [0.05, 0.95], [-0.08, 0.05])
+                } else {
+                    panel.section([0.05, 0.95], [a0, a1], [-0.08, 0.05])
+                }
+            } else if wide_u {
+                panel.section([a0, a1], [-0.06, 1.06], [0.04, 0.96])
+            } else {
+                panel.section([-0.06, 1.06], [a0, a1], [0.04, 0.96])
+            };
+            m.block_mat(box_part, rib, MAT_ACOUSTIC);
+        }
+    }
+    panel
 }
 
 /// Draw a subtle wooden/painted doorway casing (left & right jambs, top lintel, and floor threshold)
@@ -405,7 +422,8 @@ pub fn populate(m: &mut Mesh, layout: &Layout, selected: &[usize]) {
     for (i, o) in layout.objects.iter().enumerate() {
         let idx = super::super::object_item(layout, i);
         m.item = Some(idx);
-        let b = object(m, o, tint(idx, o.disabled));
+        let is_diffuser = layout.panel_type_of(o).is_some_and(sph_core::panel_type::PanelType::is_diffuser);
+        let b = object(m, o, tint(idx, o.disabled), is_diffuser);
         if selected.contains(&idx) {
             m.outline(b.corners(1.), accent, false);
         }

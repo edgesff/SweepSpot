@@ -40,7 +40,7 @@ fn diffuser_type(alpha: Bands, scattering: f64) -> PanelType {
 fn a_patch_sends_sound_to_the_seat_after_lamberts_law() {
     // One 20 cm square on the floor, 2 m from the speaker and the seat, both 45° off its normal.
     let patch = Patch { at: Point3::new(2.5, 2.5, 0.0), normal: [0.0, 0.0, 1.0], area: 0.04 };
-    let d = Diffuser { object: 0, material: scattering_material(0.5), patches: vec![patch] };
+    let d = Diffuser { object: 0, material: scattering_material(0.5), patches: vec![patch], patch_base: 0 };
     let h = 2.0_f64.sqrt();
     let (s, seat) = (Point3::new(2.5, 2.5 - h, h), Point3::new(2.5, 2.5 + h, h));
     // Aimed half-way down, so that the sound to the patch and to the seat leave at the same angle.
@@ -59,7 +59,8 @@ fn a_patch_sends_sound_to_the_seat_after_lamberts_law() {
 fn the_size_of_the_patches_hardly_matters() {
     let (s, seat) = (Point3::new(1.0, 1.5, 1.0), Point3::new(2.0, 4.0, 1.2));
     let energy = |lo: [f64; 3], hi: [f64; 3]| {
-        let d = Diffuser { object: 0, material: scattering_material(0.7), patches: patches(lo, hi, 0.0) };
+        let d =
+            Diffuser { object: 0, material: scattering_material(0.7), patches: patches(lo, hi, 0.0), patch_base: 0 };
         Scattered::to_seat(&only(d), &[], s, AHEAD, seat).unwrap().energy()
     };
     let whole = energy([0.0, 2.0, 0.5], [0.1, 3.2, 1.7]);
@@ -220,10 +221,60 @@ fn a_seat_right_at_a_diffuser_gets_a_finite_share() {
     // does not grow without end.
     let share = |gap: f64| {
         let patch = Patch { at: Point3::new(2.0, 2.0, 1.0), normal: [0.0, -1.0, 0.0], area: 0.09 };
-        let d = Diffuser { object: 0, material: scattering_material(0.5), patches: vec![patch] };
+        let d = Diffuser { object: 0, material: scattering_material(0.5), patches: vec![patch], patch_base: 0 };
         let (s, seat) = (Point3::new(1.0, 0.0, 1.0), Point3::new(2.0, 2.0 - gap, 1.0));
         Scattered::to_seat(&only(d), &[], s, AHEAD, seat).unwrap().energy()
     };
     assert!(share(0.3) > 2.0 * share(0.6));
     assert!((share(0.01) / share(0.1) - 1.0).abs() < 0.3, "{} {}", share(0.01), share(0.1));
+}
+
+#[test]
+fn non_score_scattering_alone_does_not_enable_scattered_scoring() {
+    let bass_only =
+        PanelType { scattering: [Some(0.0), None, None, None, None, None], ..PanelType::new(1, "Bass", flat(0.2)) };
+    let lay = with_panels(Some(&bass_only));
+    assert!(Diffusers::new(lay.room, &lay).pieces.is_empty());
+    let mid_only = PanelType { scattering: [None, None, None, Some(0.0), None, None], ..bass_only };
+    let lay = with_panels(Some(&mid_only));
+    assert_eq!(Diffusers::new(lay.room, &lay).pieces.len(), lay.objects.len());
+}
+
+#[test]
+fn legacy_panel_over_diffuser_does_not_double_count_and_speaker_cache_matches() {
+    let diff = diffuser_type(flat(0.1), 0.9);
+    let mut lay = with_panels(Some(&diff));
+    let without_legacy = quality(&lay);
+    let r = analyze(&stereo()).reflections[0];
+    lay.panels.push(Panel { wall: r.wall, at: r.y, width: 1.2, coord: None });
+    let with_legacy = quality(&lay);
+    assert!((with_legacy - without_legacy).abs() < 1e-12, "{with_legacy} {without_legacy}");
+
+    let obstacles = direct_obstacles(lay.room, &lay.objects);
+    let uncached = ReflectionCache::new(lay.room, &lay);
+    let cached = ReflectionCache::new(lay.room, &lay).with_speakers(&obstacles, &lay.speakers);
+    for seat in [lay.seat, Point3::new(lay.seat.x + 0.3, lay.seat.y - 0.2, lay.seat.z)] {
+        let a = uncached.eval(&lay, &obstacles, seat, |i| lay.speakers[i].pos);
+        let b = cached.eval(&lay, &obstacles, seat, |i| lay.speakers[i].pos);
+        assert_eq!(a, b);
+    }
+    // Moving a speaker bypasses the cache entry and still matches.
+    let moved = |i: usize| {
+        let p = lay.speakers[i].pos;
+        if i == 0 {
+            Point3::new(p.x + 0.1, p.y, p.z)
+        } else {
+            p
+        }
+    };
+    assert_eq!(uncached.eval(&lay, &obstacles, lay.seat, moved), cached.eval(&lay, &obstacles, lay.seat, moved));
+}
+
+#[test]
+fn tiny_scatter_does_not_shift_strongest_specular_delay() {
+    let mut acc = super::super::early_score::test_accum_for_delay(4.9, -10.0);
+    let mut steps = [0.0; STEPS];
+    steps[step_of(4.25).unwrap()] = 1e-10;
+    acc.scatter(&Scattered { steps });
+    assert_eq!(acc.strongest_delay_ms(), 4.9);
 }

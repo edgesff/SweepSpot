@@ -130,10 +130,10 @@ fn room_panel_types_schema() -> Value {
         json!({
             "action": { "type": "string", "enum": ["list", "add", "add_basic_diffuser", "update", "duplicate", "delete", "assign", "list_legacy_panels", "upsert_legacy_panel", "remove_legacy_panel"], "description": "add_basic_diffuser adds a ready-made diffuser with typical values (or finds the one there is) and returns its id as added_id." },
             "id": { "type": ["integer", "null"], "minimum": 1, "description": "Custom PanelType ID (null reverts to Built-in on action='assign')." },
-            "name": { "type": "string", "description": "Panel type name (must not be 'Built-in')." },
+            "name": { "type": "string", "description": "Panel type name (must not be 'Built-in' or '+ Basic diffuser', case-insensitive)." },
             "points": { "type": "array", "description": "Third-octave absorption points as [[freq_hz, alpha_or_null], ...] (null clears a non-octave point).", "items": { "type": "array", "items": { "type": ["number", "null"] }, "minItems": 2, "maxItems": 2 } },
             "octave_alpha": { "type": "array", "description": "Six octave-band absorption coefficients [125, 250, 500, 1000, 2000, 4000 Hz].", "items": { "type": "number" }, "minItems": 6, "maxItems": 6 },
-            "octave_scattering": { "type": "array", "description": "Optional, for diffusers: six octave-band scattering coefficients (ISO 17497-1, not the diffusion coefficient) [125, 250, 500, 1000, 2000, 4000 Hz]; null = the built-in value.", "items": { "type": ["number", "null"] }, "minItems": 6, "maxItems": 6 },
+            "octave_scattering": { "type": "array", "description": "Optional, for diffusers: six octave-band scattering coefficients (ISO 17497-1, not the diffusion coefficient, range 0..1.5) [125, 250, 500, 1000, 2000, 4000 Hz]; null = the built-in value.", "items": { "type": ["number", "null"] }, "minItems": 6, "maxItems": 6 },
             "object_indices": { "type": "array", "description": "Treatment object indices to assign this panel type to (null id reverts to Built-in).", "items": { "type": "integer", "minimum": 0 } },
             "panel_index": { "type": "integer", "minimum": 0, "description": "Legacy wall panel index (alias: 'index')." },
             "wall": { "type": "string", "enum": ["front", "back", "left", "right"] },

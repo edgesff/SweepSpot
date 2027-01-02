@@ -42,8 +42,15 @@ pub const PANEL_TYPE_MAX_ID: u32 = i32::MAX as u32;
 /// First entry of the Panel type chooser: the absorption of the piece's kind, no panel type. A
 /// type cannot have it as its name (in any letter case).
 pub const PANEL_TYPE_BUILT_IN: &str = "Built-in";
+/// Last entry of the Panel type chooser while the layout has no unmodified ready-made diffuser.
+/// Reserved so a user type cannot collide with that action row.
+pub const PANEL_TYPE_ADD_BASIC: &str = "+ Basic diffuser";
 /// Name of the ready-made diffuser ([`Layout::add_basic_diffuser`]).
 pub const BASIC_DIFFUSER: &str = "Basic diffuser";
+
+fn is_reserved_panel_type_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case(PANEL_TYPE_BUILT_IN) || name.eq_ignore_ascii_case(PANEL_TYPE_ADD_BASIC)
+}
 /// Octave-band absorption and scattering of the ready-made diffuser: our round figures, no
 /// measurement, close to the maker's test values of a commercial diffuser 23 cm deep with wells
 /// (absorption within 0.03, scattering within 0.07). Cox and D'Antonio (*Acoustic Absorbers and
@@ -487,7 +494,7 @@ impl PanelType {
     /// [`DIFFUSER_SCATTERING`]. `None` for a type that is no diffuser.
     pub fn diffuser_from_hz(&self) -> Option<f64> {
         let scattering = self.octave_scattering([0.0; NB]);
-        let lowest = scattering.iter().position(|&s| s >= DIFFUSER_SCATTERING)?;
+        let lowest = scattering.iter().position(|&s| s >= DIFFUSER_SCATTERING - 1e-9)?;
         self.is_diffuser().then_some(BANDS_HZ[lowest])
     }
 
@@ -572,10 +579,10 @@ impl Layout {
     }
 
     /// Whether a type other than the one at position `skip` of [`Layout::panel_types`] is shown
-    /// under `name` ([`PanelType::label`]), or `name` is the chooser's own entry
-    /// ([`PANEL_TYPE_BUILT_IN`]).
+    /// under `name` ([`PanelType::label`]), or `name` is one of the chooser's own entries
+    /// ([`PANEL_TYPE_BUILT_IN`], [`PANEL_TYPE_ADD_BASIC`]).
     fn panel_type_name_taken(&self, name: &str, skip: Option<usize>) -> bool {
-        name.eq_ignore_ascii_case(PANEL_TYPE_BUILT_IN)
+        is_reserved_panel_type_name(name)
             || self.panel_types.iter().enumerate().any(|(at, t)| Some(at) != skip && t.label() == name)
     }
 
@@ -615,8 +622,14 @@ impl Layout {
     pub fn basic_diffuser(&self) -> Option<u32> {
         let (alpha, scattering) = BASIC_DIFFUSER_BANDS;
         let named = |name: &str| {
-            let number = name.strip_prefix(BASIC_DIFFUSER);
-            number.is_some_and(|n| n.is_empty() || n.strip_prefix(' ').is_some_and(|n| n.parse::<u32>().is_ok()))
+            name.strip_prefix(BASIC_DIFFUSER).is_some_and(|n| {
+                n.is_empty()
+                    || n.strip_prefix(' ').is_some_and(|digits| {
+                        !digits.starts_with('0')
+                            && digits.bytes().all(|b| b.is_ascii_digit())
+                            && digits.parse::<u32>().is_ok_and(|k| k >= 2)
+                    })
+            })
         };
         let same = |t: &&PanelType| {
             named(&t.name)
@@ -720,8 +733,8 @@ impl Layout {
         });
         for at in 0..self.panel_types.len() {
             let label = self.panel_types[at].label();
-            let repeats = label.eq_ignore_ascii_case(PANEL_TYPE_BUILT_IN)
-                || self.panel_types[..at].iter().any(|t| t.label() == label);
+            let repeats =
+                is_reserved_panel_type_name(&label) || self.panel_types[..at].iter().any(|t| t.label() == label);
             if repeats {
                 self.panel_types[at].name = self.free_panel_type_name(&label, Some(at));
             } else if self.panel_types[at].name.trim().len() != self.panel_types[at].name.len() {

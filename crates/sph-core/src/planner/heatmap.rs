@@ -603,7 +603,7 @@ pub(super) fn heatmap_seat(
     let cos_xo = build_seat_cos_x(&kernel, room, xs, eval_z, n_offs);
     let lr = find_lr(&layout.speakers).map(|(li, ri)| (layout.speakers[li].pos, layout.speakers[ri].pos));
     let obstacles = direct_obstacles(room, &layout.objects);
-    let refl = ReflectionCache::new(room, layout);
+    let refl = ReflectionCache::new(room, layout).with_speakers(&obstacles, &layout.speakers);
     let target_db = grid.target_curve(layout.bass_shelf_db);
 
     let ctx = SeatChunkCtx {

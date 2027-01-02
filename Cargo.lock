@@ -4552,7 +4552,7 @@ dependencies = [
 
 [[package]]
 name = "sph-app"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "bytemuck",
  "directories",
@@ -4572,7 +4572,7 @@ dependencies = [
 
 [[package]]
 name = "sph-audio"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "cpal",
  "rtrb",
@@ -4586,7 +4586,7 @@ dependencies = [
 
 [[package]]
 name = "sph-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "realfft",
  "rustfft",
@@ -4597,7 +4597,7 @@ dependencies = [
 
 [[package]]
 name = "sph-mcp"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "directories",
  "resvg",
@@ -4610,7 +4610,7 @@ dependencies = [
 
 [[package]]
 name = "sph-ui"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "slint",
  "slint-build",

@@ -46,6 +46,7 @@ export component PlannerCanvasObjectsLayer inherits Rectangle {
                 property <bool> soffit: it.kind == 6;
                 property <bool> treat-panel: it.kind == 7;
                 property <bool> treatment: self.soffit || self.treat-panel;
+                property <color> treat-color: it.diffuser ? Theme.violet : Theme.green;
                 property <bool> window: it.kind == 8;
                 property <bool> tv: it.kind == 9;
                 property <bool> wall-opening: it.kind == 10;
@@ -123,9 +124,9 @@ export component PlannerCanvasObjectsLayer inherits Rectangle {
                         : slot.rug
                             ? Theme.gold.with-alpha(Theme.dark ? 0.16 : 0.20)
                             : slot.soffit
-                                ? Theme.green.with-alpha(Theme.dark ? 0.26 : 0.22)
+                                ? slot.treat-color.with-alpha(Theme.dark ? 0.26 : 0.22)
                                 : slot.treat-panel
-                                    ? Theme.green.with-alpha(Theme.dark ? 0.46 : 0.38)
+                                    ? slot.treat-color.with-alpha(Theme.dark ? 0.46 : 0.38)
                                     : slot.tv
                                         ? (Theme.dark ? #2a2a2a : #334155)
                                     : slot.wall-opening
@@ -143,7 +144,7 @@ export component PlannerCanvasObjectsLayer inherits Rectangle {
                         : obj-touch.has-hover
                             ? Theme.accent.with-alpha(0.75)
                             : slot.treatment
-                                ? Theme.green.with-alpha(0.85)
+                                ? slot.treat-color.with-alpha(0.85)
                                 : slot.wall-opening ? Theme.amber.with-alpha(0.75)
                                 : slot.interior-wall ? Theme.muted.with-alpha(Theme.dark ? 0.50 : 0.45)
                                 : slot.window ? Theme.accent.with-alpha(0.7) : Theme.line-strong;
@@ -156,7 +157,7 @@ export component PlannerCanvasObjectsLayer inherits Rectangle {
                         y: obj.lgy > 0.001 ? -obj.lgy * root.ppm : obj.lgy < -0.001 ? obj.height : 0px;
                         width: Math.abs(obj.lgx) > 0.001 ? Math.abs(obj.lgx) * root.ppm : obj.width;
                         height: Math.abs(obj.lgy) > 0.001 ? Math.abs(obj.lgy) * root.ppm : obj.height;
-                        background: Theme.green.with-alpha(it.disabled ? 0.06 : Theme.dark ? 0.16 : 0.13);
+                        background: slot.treat-color.with-alpha(it.disabled ? 0.06 : Theme.dark ? 0.16 : 0.13);
                     }
 
                     // Disabled object: dashed grey outline so it reads as ignored.
@@ -396,12 +397,27 @@ export component PlannerCanvasObjectsLayer inherits Rectangle {
                         viewbox-width: obj.pw;
                         viewbox-height: obj.ph;
                         fit: fill;
-                        stroke: Theme.green.with-alpha(0.55);
+                        stroke: slot.treat-color.with-alpha(0.55);
                         stroke-width: 1.1px;
                         MoveTo { x: 3; y: obj.ph - 3; }
                         LineTo { x: obj.pw - 3; y: 3; }
                         MoveTo { x: 3; y: 3; }
                         LineTo { x: obj.pw - 3; y: obj.ph - 3; }
+                    }
+
+                    // Diffuser wall panel: crisp well ribs along the panel's longer axis.
+                    if slot.treat-panel && it.diffuser && !it.disabled && Math.max(obj.pw, obj.ph) >= 20: Rectangle {
+                        property <bool> horiz: obj.pw >= obj.ph;
+                        width: obj.width;
+                        height: obj.height;
+                        background: transparent;
+                        for f in [0.22, 0.41, 0.60, 0.79]: Rectangle {
+                            x: parent.horiz ? parent.width * f - 0.7px : 1.5px;
+                            y: parent.horiz ? 1.5px : parent.height * f - 0.7px;
+                            width: parent.horiz ? 1.4px : Math.max(1px, parent.width - 3px);
+                            height: parent.horiz ? Math.max(1px, parent.height - 3px) : 1.4px;
+                            background: Theme.violet.with-alpha(0.75);
+                        }
                     }
 
                     // Bed orientation cue in 2D: subtle pillows along the headboard edge matching 3D facing.
@@ -444,7 +460,7 @@ export component PlannerCanvasObjectsLayer inherits Rectangle {
                     font-weight: 650;
                     color: slot.is-selected
                         ? Theme.accent
-                        : it.disabled ? Theme.faint : slot.treatment ? Theme.green : slot.tv ? #e2e8f0 : Theme.muted;
+                        : it.disabled ? Theme.faint : slot.treatment ? slot.treat-color : slot.tv ? #e2e8f0 : Theme.muted;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                     overflow: elide;

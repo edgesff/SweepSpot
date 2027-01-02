@@ -4,11 +4,11 @@ All notable changes to this project are documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.5.1] - 2027-01-02
 
 ### Added
 
-- **Diffusers as panel types**: a panel type can now have a scattering coefficient per octave band next to its absorption, typed from a test report or estimated from the width of the diffuser's pattern. For those without test values, **+ Basic diffuser** in the PANEL TYPE list adds one with typical values that can be edited. The 3D acoustics and the Early reflections score count the sound they scatter to the seat, and a note says when the seat is too close to a diffuser that is not on the ceiling: closer than 3 m (9′ 10″), or less for one that only scatters higher frequencies. `docs/PLANNER.md` lists which parts of the model come from the literature and which are our own choices. Types without scattering values work as before, and rooms saved without them load and save unchanged.
+- **Diffusers as panel types**: a panel type can now have a scattering coefficient per octave band next to its absorption, typed from a test report or estimated from the width of the diffuser's pattern. For those without test values, **+ Basic diffuser** in the PANEL TYPE list adds one with typical values that can be edited. Diffusers stand out in violet with stepped well ribs in the 2D plan, 3D/Side views, and MCP SVG floor-plan previews, and the Properties note lists every typed octave band (not only 500 Hz and 1 kHz). The 3D acoustics and the Early reflections score count the sound they scatter to the seat, and a note says when the seat is too close to a diffuser that is not on the ceiling: closer than 3 m (9′ 10″), or less for one that only scatters higher frequencies. `docs/PLANNER.md` lists which parts of the model come from the literature and which are our own choices. Types without scattering values work as before, and rooms saved without them load and save unchanged.
 
 ### Fixed
 
@@ -22,6 +22,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **`Ctrl+Z` after Quick Start, loading a snapshot or New blank room** works at once, without a click on the plan first.
 - **Rotate 90° on interior walls**: Rotate (right-click menu, the buttons and `R`) now turns an interior wall by 90°, as it says, not by 45°. For 45° and 135°, use the angle buttons in Properties.
 - **Center** puts the seat, a speaker, furniture or a selection in the middle between the walls on either side of it. In an L- or U-shaped room it used the middle of the whole outline with the cutout. The "Centre" line that items snap to while they are dragged goes by the same walls.
+- **Diffuser modeling & UI**: measure diffuser seat distance from the panel itself (excluding empty air gaps) and ignore disabled diffusers; note the 3 m cap when scattering starts below 500 Hz; count scattered sound in the Early reflections score only when scattering is set in the 1–4 kHz bands (and precompute speaker-to-diffuser line of sight for seat heatmaps); keep legacy wall panels covering a diffuser from masking it or double-counting, and avoid shifting the strongest specular reflection delay on tiny scattered energy; reserve `+ Basic diffuser` as a panel type name, share tolerance between diffuser detection and lowest band, and tighten ready-made diffuser name matching; stop the scattering Estimate timer when switching panel types; and refine Side-view reflection tag placement.
+- **MCP previews, sync & schemas**: render diffusers distinctly from absorbers in SVG previews, keep speaker labels clear of rotated cabinets and direction arrows in SVG/PNG floor plans, show two decimal places on narrow colorbar ranges (`< 2.0`), set `show_intro` to `false` when pushing a layout to a fresh folder, honor `push_layout: true` when launching the GUI, and document the `0..1.5` scattering range and reserved panel type names (`Built-in`, `+ Basic diffuser`) in MCP schemas.
+- **CI & Clippy**: fixed Clippy 1.101 lints in experiments and Windows window capture, reduced `sph-ui` dev-build memory use (disabling its empty test harness and isolating its CI build), and moved macOS CI and release runners to `macos-26`.
 
 ## [0.5.0] - 2026-12-31
 

@@ -36,7 +36,8 @@ pub(super) fn maybe_launch_gui(
         .ok_or("could not locate the 'sweepspot' GUI executable to launch automatically")?;
     let mut layout_sync = "none";
     if let Some(d) = desktop_dir {
-        if sync_layout && state.layout_modified_since_desktop_sync {
+        let push_layout = args.get("push_layout").and_then(Value::as_bool) == Some(true);
+        if sync_layout && (state.layout_modified_since_desktop_sync || push_layout) {
             let written = write_planner_json(d, &state.layout)?;
             state.layout_path = Some(written);
             state.layout_modified_since_desktop_sync = false;

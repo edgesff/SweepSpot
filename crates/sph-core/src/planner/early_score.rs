@@ -88,6 +88,13 @@ impl ReflectionCache {
         Self { room, walls, ceilings, backing, ceiling_faces, glass, diffusers, include }
     }
 
+    pub(super) fn with_speakers(mut self, obstacles: &[DirectObstacle], speakers: &[PlannedSpeaker]) -> Self {
+        if self.include {
+            self.diffusers.precompute_speakers(obstacles, speakers);
+        }
+        self
+    }
+
     pub(super) fn eval(
         &self,
         layout: &super::Layout,
@@ -229,7 +236,7 @@ impl Accum {
         self.energy_lin += scattered.energy();
         let [early, late] = scattered.arrivals(&self.mirrored).map(|(energy, delay_ms)| {
             let level_db = 10.0 * energy.max(1e-12).log10();
-            if level_db > self.strongest_db {
+            if level_db > self.strongest_db + 1e-4 {
                 self.strongest_db = level_db;
                 self.strongest_delay_ms = delay_ms;
                 self.strongest_extra_m = delay_ms / 1000.0 * SPEED_OF_SOUND;
@@ -250,6 +257,27 @@ impl Accum {
             ultra_early_db: Some(self.ultra_db),
             lateral_window_db: Some(self.lateral_db),
         }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn test_accum_for_delay(delay_ms: f64, level_db: f64) -> TestAccum {
+    let mut acc = Accum::new();
+    acc.push(delay_ms, delay_ms / 1000.0 * SPEED_OF_SOUND, level_db);
+    TestAccum(acc)
+}
+
+#[cfg(test)]
+pub(super) struct TestAccum(Accum);
+
+#[cfg(test)]
+impl TestAccum {
+    pub(super) fn scatter(&mut self, scattered: &Scattered) {
+        self.0.scatter(scattered);
+    }
+
+    pub(super) fn strongest_delay_ms(&self) -> f64 {
+        self.0.strongest_delay_ms
     }
 }
 
@@ -361,7 +389,7 @@ pub(super) fn eval_speaker_early_reflections(
         }
         let drawn = drawn_panel_covers(env.panels, wall, axis_coord, room, bounce);
         let custom_mat;
-        let mat = if let Some(oidx) = treat_obj.or(through_obj).filter(|_| !drawn) {
+        let mat = if let Some(oidx) = treat_obj.or(through_obj).filter(|&k| !drawn || env.diffusers.has(k)) {
             custom_mat = taker_material(room, &env.objects[oidx], env.panel_types);
             &custom_mat
         } else if drawn {

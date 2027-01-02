@@ -33,6 +33,7 @@ export component PlannerCanvasCeilingPanels inherits Rectangle {
             property <bool> is-dragging: CanvasState.drag-moved && CanvasState.drag-index == i;
             property <bool> is-selected: it.selected || Planner.selected == i;
             property <bool> hovered: CanvasState.hovered-index == i;
+            property <color> treat-color: it.diffuser ? Theme.violet : Theme.green;
             property <float> cx: self.is-dragging ? CanvasState.drag-x : it.x;
             property <float> cy: self.is-dragging ? CanvasState.drag-y : it.y;
             property <bool> rotated: Math.abs(it.rot-deg) > 0.01;
@@ -63,7 +64,7 @@ export component PlannerCanvasCeilingPanels inherits Rectangle {
                 border-radius: 2.5px;
                 background: it.disabled
                     ? Theme.sunken.with-alpha(0.16)
-                    : Theme.green.with-alpha(cp.is-selected || cp.hovered ? 0.22 : it.ceiling-soffit ? (Theme.dark ? 0.20 : 0.16) : (Theme.dark ? 0.13 : 0.10));
+                    : cp.treat-color.with-alpha(cp.is-selected || cp.hovered ? 0.22 : it.ceiling-soffit ? (Theme.dark ? 0.20 : 0.16) : (Theme.dark ? 0.13 : 0.10));
 
                 Path {
                     viewbox-width: cp.pw;
@@ -71,7 +72,7 @@ export component PlannerCanvasCeilingPanels inherits Rectangle {
                     fit: fill;
                     stroke: cp.is-selected
                         ? Theme.accent
-                        : cp.hovered ? Theme.accent.with-alpha(0.75) : it.disabled ? Theme.muted : Theme.green.with-alpha(it.ceiling-soffit ? 0.95 : 0.9);
+                        : cp.hovered ? Theme.accent.with-alpha(0.75) : it.disabled ? Theme.muted : cp.treat-color.with-alpha(it.ceiling-soffit ? 0.95 : 0.9);
                     stroke-width: cp.is-selected ? 2px : it.ceiling-soffit ? 1.6px : 1.4px;
                     stroke-dash-array: [6px, 4px];
                     MoveTo { x: 1; y: 1; }
@@ -81,8 +82,8 @@ export component PlannerCanvasCeilingPanels inherits Rectangle {
                     Close { }
                 }
 
-                // The ceiling mark (a line with a panel hanging from it) and, when the box is
-                // large enough to read it, the thickness as on a wall panel.
+                // The ceiling mark (a line with a panel or stepped diffuser wells hanging from it)
+                // and, when the box is large enough to read it, the thickness as on a wall panel.
                 if cp.pw >= 18 && cp.ph >= 12: VerticalLayout {
                     alignment: center;
                     spacing: 1px;
@@ -93,18 +94,20 @@ export component PlannerCanvasCeilingPanels inherits Rectangle {
                             height: 7px;
                             viewbox-width: 12;
                             viewbox-height: 7;
-                            stroke: cp.is-selected ? Theme.accent : it.disabled ? Theme.faint : Theme.green;
+                            stroke: cp.is-selected ? Theme.accent : it.disabled ? Theme.faint : cp.treat-color;
                             stroke-width: 1.3px;
                             commands: it.ceiling-soffit
                                 ? "M 0 0.7 L 12 0.7 L 0 6.5 Z"
-                                : "M 0 0.7 L 12 0.7 M 3.5 0.7 L 3.5 5 M 8.5 0.7 L 8.5 5 M 1.5 5.6 L 10.5 5.6";
+                                : it.diffuser
+                                    ? "M 0 0.7 L 12 0.7 M 2 0.7 L 2 4.6 M 5 0.7 L 5 6.2 M 8 0.7 L 8 3.6 M 10 0.7 L 10 5.4"
+                                    : "M 0 0.7 L 12 0.7 M 3.5 0.7 L 3.5 5 M 8.5 0.7 L 8.5 5 M 1.5 5.6 L 10.5 5.6";
                         }
                     }
                     if cp.pw >= 30 && cp.ph >= 26: Text {
                         text: it.disabled ? (it.label + " (off)") : it.label;
                         font-size: Theme.fs-xs;
                         font-weight: 650;
-                        color: cp.is-selected ? Theme.accent : it.disabled ? Theme.faint : Theme.green;
+                        color: cp.is-selected ? Theme.accent : it.disabled ? Theme.faint : cp.treat-color;
                         horizontal-alignment: center;
                         overflow: elide;
                     }

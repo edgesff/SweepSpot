@@ -1,10 +1,11 @@
 //! Sound that diffusers scatter to the seat, for the Early reflections score.
 //!
 //! A first reflection loses the share its surface scatters. For a treatment piece whose panel
-//! type has scattering values of its own, that share is counted here: every exposed face of the
-//! piece is divided into patches, and each patch sends its part to the seat after Lambert's
-//! cosine law (H. Kuttruff, *Room Acoustics*, 5th ed., 2009, eqn 4.22), at the delay of its own
-//! path. The piece scatters wherever it hangs, not only where a first reflection meets it.
+//! type sets scattering in any band of the score (1–4 kHz), that share is counted here: every
+//! exposed face of the piece is divided into patches, and each patch sends its part to the seat
+//! after Lambert's cosine law (H. Kuttruff, *Room Acoustics*, 5th ed., 2009, eqn 4.22), at the
+//! delay of its own path. The piece scatters wherever it hangs, not only where a first reflection
+//! meets it.
 //!
 //! The law sends sound into the whole half space, the same all around the normal and less towards
 //! grazing angles. A diffuser that scatters in one plane only does not, and the error matters most
@@ -47,11 +48,12 @@ struct Patch {
     area: f64,
 }
 
-/// A treatment piece whose panel type has scattering values.
+/// A treatment piece whose panel type sets scattering in the score bands.
 struct Diffuser {
     object: usize,
     material: Material,
     patches: Vec<Patch>,
+    patch_base: usize,
 }
 
 /// The diffusers of a layout, and the walls their sound cannot pass.
@@ -61,16 +63,20 @@ pub(super) struct Diffusers {
     walls: Option<FloorBlockers>,
     /// The wall above the opening of a bay with a lower ceiling.
     headers: Vec<(WallSegment, f64)>,
+    /// Optional per-speaker visibility cache `(speaker_pos, patch_visible)` for fixed-speaker heatmaps.
+    speaker_vis: Vec<(Point3, Vec<bool>)>,
 }
 
 impl Diffusers {
     pub(super) fn new(room: RoomDims, layout: &Layout) -> Self {
-        let scatters = |o| layout.panel_type_of(o).is_some_and(|t| t.scattering.iter().any(Option::is_some));
+        let scatters =
+            |o| layout.panel_type_of(o).is_some_and(|t| SCORE_BANDS.iter().any(|&b| t.scattering[b].is_some()));
         if !layout.objects.iter().any(|o| !o.disabled && scatters(o)) {
             return Self::default();
         }
         let obstacles = direct_obstacles(room, &layout.objects);
         let found = layout.objects.iter().enumerate().filter(|(_, o)| !o.disabled && scatters(o));
+        let mut patch_base = 0usize;
         let pieces = found
             .map(|(object, o)| {
                 // The piece itself: an air gap behind it has no faces.
@@ -83,10 +89,46 @@ impl Diffusers {
                         .iter()
                         .any(|ob| ob.object != object && crate::acoustics::obb_contains(at, ob.lo, ob.hi, ob.yaw_rad))
                 });
-                Diffuser { object, material: taker_material(room, o, &layout.panel_types), patches }
+                let base = patch_base;
+                patch_base += patches.len();
+                Diffuser { object, material: taker_material(room, o, &layout.panel_types), patches, patch_base: base }
             })
             .collect();
-        Self { pieces, walls: Some(room.floor_blockers()), headers: room.bay_headers() }
+        Self { pieces, walls: Some(room.floor_blockers()), headers: room.bay_headers(), speaker_vis: Vec::new() }
+    }
+
+    pub(super) fn has(&self, object: usize) -> bool {
+        self.pieces.iter().any(|d| d.object == object)
+    }
+
+    /// Precompute speaker-to-patch line of sight for fixed speakers (seat heatmaps).
+    pub(super) fn precompute_speakers(&mut self, obstacles: &[DirectObstacle], speakers: &[super::PlannedSpeaker]) {
+        if self.pieces.is_empty() {
+            return;
+        }
+        let total: usize = self.pieces.iter().map(|d| d.patches.len()).sum();
+        self.speaker_vis = speakers
+            .iter()
+            .filter(|sp| sp.is_active_main())
+            .map(|sp| {
+                let s = sp.pos;
+                let mut vis = vec![false; total];
+                for d in &self.pieces {
+                    for (pi, p) in d.patches.iter().enumerate() {
+                        let h1 =
+                            p.normal[0] * (s.x - p.at.x) + p.normal[1] * (s.y - p.at.y) + p.normal[2] * (s.z - p.at.z);
+                        vis[d.patch_base + pi] = h1 > 1e-4
+                            && !self.walled_off(s, p.at)
+                            && objects_blocking_segment(s, p.at, obstacles, Some(d.object)).next().is_none();
+                    }
+                }
+                (s, vis)
+            })
+            .collect();
+    }
+
+    fn speaker_vis_for(&self, s: Point3) -> Option<&[bool]> {
+        self.speaker_vis.iter().find(|(pos, _)| pos.x == s.x && pos.y == s.y && pos.z == s.z).map(|(_, v)| v.as_slice())
     }
 
     /// Whether a wall of the room stands between `a` and `b`.
@@ -158,7 +200,8 @@ impl Scattered {
             let along = axis.0 * (p.x - s.x) + axis.1 * (p.y - s.y) + axis.2 * (p.z - s.z);
             (along / d).clamp(-1.0, 1.0).acos()
         };
-        let direct = s.dist(&seat).max(0.05);
+        let raw_direct = s.dist(&seat);
+        let direct = raw_direct.max(0.05);
         let to_seat = angle(seat);
         let direct_power: f64 = SCORE_BANDS
             .iter()
@@ -166,10 +209,14 @@ impl Scattered {
                 crate::sim::directivity(BANDS_HZ[b], to_seat).powi(2) / (direct * direct) * (-AIR_M[b] * direct).exp()
             })
             .sum();
+        let src_vis = diffusers.speaker_vis_for(s);
         let mut steps = [0.0; STEPS];
         for d in &diffusers.pieces {
             let share = SCORE_BANDS.map(|b| (1.0 - d.material.alpha[b]) * d.material.scattering[b]);
-            for p in &d.patches {
+            for (pi, p) in d.patches.iter().enumerate() {
+                if src_vis.is_some_and(|v| !v[d.patch_base + pi]) {
+                    continue;
+                }
                 let height = |q: Point3| {
                     p.normal[0] * (q.x - p.at.x) + p.normal[1] * (q.y - p.at.y) + p.normal[2] * (q.z - p.at.z)
                 };
@@ -178,10 +225,11 @@ impl Scattered {
                     continue;
                 }
                 let (r1, r2) = (s.dist(&p.at), p.at.dist(&seat));
-                let Some(step) = step_of((r1 + r2 - s.dist(&seat)) / SPEED_OF_SOUND * 1000.0) else { continue };
-                if diffusers.walled_off(s, p.at)
+                let Some(step) = step_of((r1 + r2 - raw_direct) / SPEED_OF_SOUND * 1000.0) else { continue };
+                if (src_vis.is_none()
+                    && (diffusers.walled_off(s, p.at)
+                        || objects_blocking_segment(s, p.at, obstacles, Some(d.object)).next().is_some()))
                     || diffusers.walled_off(p.at, seat)
-                    || objects_blocking_segment(s, p.at, obstacles, Some(d.object)).next().is_some()
                     || objects_blocking_segment(p.at, seat, obstacles, Some(d.object)).next().is_some()
                 {
                     continue;

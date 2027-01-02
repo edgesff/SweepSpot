@@ -353,11 +353,23 @@ pub(super) fn treatment_note(layout: &Layout, o: &RoomObject, gap: f64) -> Strin
 
 /// A line of its own with the scattering typed for the panel type `t`; empty if there is none.
 fn scattering_line(t: &sph_core::panel_type::PanelType) -> String {
-    let typed = |b: usize| t.scattering[b].map_or("built-in".to_string(), |s| format!("{s:.2}"));
-    match t.scattering {
-        [None, None, None, None, None, None] => String::new(),
-        _ => format!("\nScattering: {} @ 500 Hz · {} @ 1 kHz", typed(2), typed(3)),
+    if t.scattering.iter().all(Option::is_none) {
+        return String::new();
     }
+    let only_mid = t.scattering.iter().enumerate().all(|(b, s)| matches!(b, 2 | 3) || s.is_none());
+    if only_mid {
+        let typed = |b: usize| t.scattering[b].map_or("built-in".to_string(), |s| format!("{s:.2}"));
+        return format!("\nScattering: {} @ 500 Hz · {} @ 1 kHz", typed(2), typed(3));
+    }
+    let parts: Vec<String> = sph_core::acoustics::BANDS_HZ
+        .iter()
+        .zip(t.scattering)
+        .filter_map(|(&hz, s)| {
+            let label = if hz >= 1000.0 { format!("{} kHz", hz / 1000.0) } else { format!("{hz} Hz") };
+            s.map(|s| format!("{s:.2} @ {label}"))
+        })
+        .collect();
+    format!("\nScattering: {}", parts.join(" · "))
 }
 
 /// A line of its own about the air gap `gap` in effect behind the wall panel `o` (above it, for

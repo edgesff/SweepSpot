@@ -174,6 +174,7 @@ component PanelTypeDetail inherits ScrollView {
     property <bool> pattern-refused: false;
     property <int> shown-type: Planner.panel-type-edit-id;
     changed shown-type => {
+        estimate-timer.running = false;
         root.pattern-width = "";
         root.pattern-refused = false;
     }
@@ -529,7 +530,7 @@ export component PanelTypeEditor inherits Rectangle {
                 background: Theme.line;
             }
 
-            // ---- Wide (>= 560px): Side-by-side split ----
+            // ---- Wide (>= 680px): Side-by-side split ----
             if !card.is-narrow: HorizontalLayout {
                 vertical-stretch: 1;
                 min-height: 0px;
@@ -590,7 +591,7 @@ export component PanelTypeEditor inherits Rectangle {
                 }
             }
 
-            // ---- Narrow (< 560px): Stacked vertical layout ----
+            // ---- Narrow (< 680px): Stacked vertical layout ----
             if card.is-narrow: VerticalLayout {
                 vertical-stretch: 1;
                 min-height: 0px;

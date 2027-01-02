@@ -958,3 +958,56 @@ fn a_copy_of_the_basic_diffuser_is_a_type_of_its_own() {
         ("Basic diffuser 2", Some(next))
     );
 }
+
+#[test]
+fn diffuser_distance_uses_panel_box_and_notes_the_3m_cap_below_500hz() {
+    let room_len = room().length;
+    // Panel at x = 1.8..3.0, depth 0.1, flush on back wall with a 0.3 m air gap: panel is y = 5.6..5.7,
+    // while `solid` includes the empty gap y = 5.7..6.0.
+    let panel = RoomObject {
+        panel_type: Some(1),
+        air_gap: Some(0.30),
+        ..RoomObject::sized(ObjectKind::Panel10, 1.8, room_len - 0.1, 1.2, 0.1)
+    };
+    let low = PanelType { scattering: [0.35, 0.40, 0.50, 0.60, 0.70, 0.70].map(Some), ..diffuser(1) };
+    let mut lay = layout_with(vec![panel], vec![low]);
+    // Seat beside the panel near the back wall: 10 cm from the empty gap in y, 20 cm past x = 3.0,
+    // so the panel corner (3.0, 5.7) is hypot(0.2, 0.2) ≈ 28 cm away (not 20 cm to the gap).
+    (lay.seat.x, lay.seat.y) = (3.2, room_len - 0.1);
+    let a = simulate(&lay, &SimOptions::default(), &AtomicBool::new(false)).unwrap();
+    let tip = a.tips.iter().find(|t| t.text.contains("diffuser (")).expect("a note");
+    assert!(tip.text.starts_with("The seat is 28 cm from the diffuser"), "{}", tip.text);
+    assert!(tip.detail.contains("here 125 Hz, capped at 300 cm"), "{}", tip.detail);
+}
+
+#[test]
+fn add_basic_diffuser_name_is_reserved_and_basic_diffuser_rejects_odd_suffixes() {
+    let mut lay = layout_with(Vec::new(), Vec::new());
+    let id = lay.add_panel_type(PANEL_TYPE_ADD_BASIC);
+    assert_eq!(lay.panel_type(id).unwrap().label(), format!("{PANEL_TYPE_ADD_BASIC} 2"));
+    assert!(!lay.rename_panel_type(id, PANEL_TYPE_ADD_BASIC));
+    assert!(!lay.rename_panel_type(id, "+ basic diffuser"));
+    lay.panel_types[0].name = "+ Basic diffuser".into();
+    lay.sanitize_panel_types();
+    assert_ne!(lay.panel_types[0].label(), PANEL_TYPE_ADD_BASIC);
+
+    // Only the unmodified base name or a canonical number >= 2 counts as the ready-made diffuser.
+    let mut lay = layout_with(Vec::new(), Vec::new());
+    let basic = lay.add_basic_diffuser();
+    for odd in ["Basic diffuser +2", "Basic diffuser 02", "Basic diffuser 0", "Basic diffuser 1"] {
+        lay.panel_types[0].name = odd.into();
+        assert_eq!(lay.basic_diffuser(), None, "{odd}");
+    }
+    lay.panel_types[0].name = "Basic diffuser 2".into();
+    assert_eq!(lay.basic_diffuser(), Some(basic));
+}
+
+#[test]
+fn is_diffuser_and_diffuser_from_hz_share_tolerance() {
+    let near = PanelType {
+        scattering: [0.0, 0.0, 0.299_999_999_9, 0.299_999_999_9, 0.299_999_999_9, 0.299_999_999_9].map(Some),
+        ..diffuser(1)
+    };
+    assert!(near.is_diffuser());
+    assert_eq!(near.diffuser_from_hz(), Some(500.0));
+}

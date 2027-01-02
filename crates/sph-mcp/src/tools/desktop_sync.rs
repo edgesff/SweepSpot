@@ -343,6 +343,7 @@ pub fn write_planner_json(dir: &Path, layout: &sph_core::planner::Layout) -> Res
         obj.insert("layout".into(), serde_json::to_value(layout).map_err(|e| e.to_string())?);
         obj.insert("area_index".into(), json!(layout.area as i32));
         obj.insert("eq_index".into(), json!(layout.eq.index()));
+        obj.insert("show_intro".into(), json!(false));
     }
     let body = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
     let tmp = p.with_extension("json.tmp");
@@ -569,6 +570,12 @@ mod tests {
         assert_eq!(hw2.routing.channels.as_deref(), Some(&[0, 1, 2][..]));
         assert_eq!(hw2.routing.roles.as_ref().unwrap().get("2").map(String::as_str), Some("sub"));
         assert_eq!(hw2.default_crossover_hz, Some(95.0));
+
+        // Pushing a layout into a fresh folder clears `show_intro` so the first-run modal stays dismissed.
+        let fresh_dir = dir.join("fresh");
+        let planner_path = write_planner_json(&fresh_dir, &state.layout).unwrap();
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(planner_path).unwrap()).unwrap();
+        assert_eq!(saved["show_intro"], json!(false));
 
         let _ = std::fs::remove_dir_all(dir);
     }

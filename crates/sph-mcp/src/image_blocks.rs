@@ -231,10 +231,15 @@ pub fn render_room_plan_png(layout: &Layout, svg: &str, width_px: u32, dark: boo
     for (i, sp) in layout.speakers.iter().enumerate() {
         let lbl = truncate_chars(&layout.speaker_short_label(i), 10);
         if !lbl.is_empty() {
+            let (dx, dy) = layout.speaker_dir_xy(i);
+            let dl = dx.hypot(dy);
+            let dir = if dl > 1e-6 { (dx / dl, dy / dl) } else { (0.0, 1.0) };
+            let arrow_y = sp.pos.y + dir.1 * if sp.role.is_sub() { 0.30 } else { 0.36 };
+            let min_y = sp.cabinet_corners(dir).iter().map(|p| p.1).fold(sp.pos.y.min(arrow_y), f64::min);
             image_font::draw_text_pill(
                 &mut pixmap,
                 to_px(sp.pos.x),
-                to_py(sp.pos.y).saturating_sub(18),
+                to_py(min_y).saturating_sub(14).max(4),
                 1,
                 th.text,
                 th.pill_bg,
@@ -363,10 +368,10 @@ fn draw_colorbar(pixmap: &mut Pixmap, rect: (i32, i32, i32, i32), range: Option<
     }
     image_font::draw_rect_outline(pixmap, x, y, w, h, th.border);
     if let Some((lo, hi)) = range {
-        let lx = x + w + 5;
-        image_font::draw_text(pixmap, lx, y, 1, th.muted, &format!("{hi:.1}"));
-        image_font::draw_text(pixmap, lx, y + h / 2 - 3, 1, th.muted, &format!("{:.1}", 0.5 * (lo + hi)));
-        image_font::draw_text(pixmap, lx, y + h - 7, 1, th.muted, &format!("{lo:.1}"));
+        let (lx, dec) = (x + w + 5, if hi - lo < 2.0 { 2 } else { 1 });
+        image_font::draw_text(pixmap, lx, y, 1, th.muted, &format!("{hi:.dec$}"));
+        image_font::draw_text(pixmap, lx, y + h / 2 - 3, 1, th.muted, &format!("{:.dec$}", 0.5 * (lo + hi)));
+        image_font::draw_text(pixmap, lx, y + h - 7, 1, th.muted, &format!("{lo:.dec$}"));
         if !unit.is_empty() {
             image_font::draw_text_centered(pixmap, x + w / 2, y + h + 10, 1, th.muted, unit);
         }

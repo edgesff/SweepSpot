@@ -464,6 +464,7 @@ fn distance_in_view(layout: &Layout, scene: &Scene, seat: V3, lo: V3, hi: V3, ya
     let part = |i: usize, axis: usize| i as f64 / n[axis] as f64;
     (0..=n[0])
         .flat_map(|i| (0..=n[1]).flat_map(move |j| (0..=n[2]).map(move |k| (i, j, k))))
+        .filter(|&(i, j, k)| i == 0 || i == n[0] || j == 0 || j == n[1] || k == 0 || k == n[2])
         .map(|(i, j, k)| obb_point([part(i, 0), part(j, 1), part(k, 2)], lo, hi, yaw))
         .filter(|&p| in_view(p))
         .map(|p| dist(seat, p))
@@ -482,15 +483,31 @@ fn push_diffuser_tip(layout: &Layout, scene: &Scene, items: &mut Vec<(f64, Tip)>
         .objects
         .iter()
         .enumerate()
-        .filter(|(_, o)| !o.is_ceiling_panel())
+        // Ceiling panels get no note; a ceiling-wall corner soffit can still be sat farther from.
+        .filter(|(_, o)| !o.disabled && !o.is_ceiling_panel())
         .filter_map(|(k, o)| {
             let from_hz = layout.panel_type_of(o)?.diffuser_from_hz()?;
-            let (lo, hi, yaw) = super::obstacle_obb(room, o)?;
-            Some((k, from_hz, distance_in_view(layout, scene, seat, lo, hi, yaw)?))
+            let (lo, hi) = crate::mounting::mounting(room, o).panel;
+            Some((k, from_hz, distance_in_view(layout, scene, seat, lo, hi, o.yaw_rad())?))
         })
         .filter(|&(_, from_hz, distance)| distance < diffuser_distance_m(from_hz))
         .min_by(|a, b| (a.2 / diffuser_distance_m(a.1)).total_cmp(&(b.2 / diffuser_distance_m(b.1))));
     let Some((k, from_hz, distance)) = closest else { return };
+    let rec = diffuser_distance_m(from_hz);
+    let detail = if from_hz < 500.0 {
+        format!(
+            "Close to a diffuser the sound from its parts has not yet blended, which can colour the tone. The \
+             distance goes by the lowest octave band in which it scatters 0.30 or more, here {from_hz:.0} Hz, capped at \
+             {}.",
+            len(rec),
+        )
+    } else {
+        format!(
+            "Close to a diffuser the sound from its parts has not yet blended, which can colour the tone. The \
+             distance goes by the lowest octave band in which it scatters 0.30 or more, here {from_hz:.0} Hz: a \
+             diffuser that only scatters higher frequencies can be closer.",
+        )
+    };
     items.push((
         52.0,
         Tip::new(
@@ -499,13 +516,9 @@ fn push_diffuser_tip(layout: &Layout, scene: &Scene, items: &mut Vec<(f64, Tip)>
                 "The seat is {} from the diffuser ({}). About {} or more is recommended.",
                 len(distance),
                 object_label(layout, k),
-                len(diffuser_distance_m(from_hz)),
+                len(rec)
             ),
-            format!(
-                "Close to a diffuser the sound from its parts has not yet blended, which can colour the tone. The \
-                 distance goes by the lowest octave band in which it scatters 0.30 or more, here {from_hz:.0} Hz: a \
-                 diffuser that only scatters higher frequencies can be closer.",
-            ),
+            detail,
         )
         .with_topic(LabTopic::AbsorptionVsDiffusion)
         .with_spotlight(TipSpotlight { seat: true, objects: vec![k], ..Default::default() })

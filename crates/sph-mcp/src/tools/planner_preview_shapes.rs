@@ -20,6 +20,8 @@ pub struct Palette {
     pub hard_s: &'static str,
     pub pan_f: &'static str,
     pub pan_s: &'static str,
+    pub dif_f: &'static str,
+    pub dif_s: &'static str,
     pub open_f: &'static str,
     pub door_s: &'static str,
     pub glass: &'static str,
@@ -55,6 +57,8 @@ pub const LIGHT: Palette = Palette {
     hard_s: "#b08968",
     pan_f: "#dcfce7",
     pan_s: "#16a34a",
+    dif_f: "#ede9fe",
+    dif_s: "#7c3aed",
     open_f: "#f8fafc",
     door_s: "#b45309",
     glass: "#0284c7",
@@ -90,6 +94,8 @@ pub const DARK: Palette = Palette {
     hard_s: "#a1887f",
     pan_f: "#14532d",
     pan_s: "#4ade80",
+    dif_f: "#2e1065",
+    dif_s: "#a78bfa",
     open_f: "#1e293b",
     door_s: "#fbbf24",
     glass: "#38bdf8",
@@ -112,7 +118,14 @@ pub fn write_rect(svg: &mut String, [x, y, w, h]: [f64; 4], r: f64, fill: &str, 
     let _ = writeln!(svg, "<rect x=\"{x:.2}\" y=\"{y:.2}\" width=\"{w:.2}\" height=\"{h:.2}\" rx=\"{r}\" fill=\"{fill}\" stroke=\"{stroke}\" stroke-width=\"{sw}\"{dash}/>");
 }
 
-pub fn draw_object_shape(svg: &mut String, obj: &RoomObject, rect: [f64; 4], dash: &str, pal: &Palette) {
+pub fn draw_object_shape(
+    svg: &mut String,
+    obj: &RoomObject,
+    rect: [f64; 4],
+    dash: &str,
+    pal: &Palette,
+    is_diffuser: bool,
+) {
     match obj.kind {
         ObjectKind::Rug => write_rect(svg, rect, 2.0, pal.rug_f, pal.rug_s, 1.2, dash),
         ObjectKind::Sofa | ObjectKind::Chair | ObjectKind::Bed => {
@@ -127,13 +140,36 @@ pub fn draw_object_shape(svg: &mut String, obj: &RoomObject, rect: [f64; 4], das
         }
         ObjectKind::Panel5 | ObjectKind::Panel10 | ObjectKind::Panel15 | ObjectKind::Soffit => {
             let extra = if obj.is_overhead() { " stroke-dasharray=\"4,2\"" } else { dash };
-            write_rect(svg, rect, 1.0, pal.pan_f, pal.pan_s, 1.6, extra);
+            let (fill, stroke) = if is_diffuser { (pal.dif_f, pal.dif_s) } else { (pal.pan_f, pal.pan_s) };
+            write_rect(svg, rect, 1.0, fill, stroke, 1.6, extra);
+            if is_diffuser {
+                draw_diffuser_ribs(svg, rect, stroke);
+            }
         }
         ObjectKind::Tv => write_rect(svg, rect, 1.0, pal.tv_f, pal.wall, 1.2, dash),
         ObjectKind::Wall => write_rect(svg, rect, 0.0, pal.pwall, pal.wall, 1.2, dash),
         ObjectKind::Opening => write_rect(svg, rect, 0.0, pal.open_f, pal.muted, 1.2, " stroke-dasharray=\"4,3\""),
         ObjectKind::Door => draw_door(svg, obj, rect, dash, pal),
         ObjectKind::Window => draw_window(svg, obj, rect, dash, pal),
+    }
+}
+
+fn draw_diffuser_ribs(svg: &mut String, [rx, ry, rw, rd]: [f64; 4], stroke: &str) {
+    if rw.max(rd) < 16.0 {
+        return;
+    }
+    for f in [0.22, 0.41, 0.60, 0.79] {
+        let (x1, y1, x2, y2) = if rw >= rd {
+            let x = rx + rw * f;
+            (x, ry + 1.5, x, (ry + rd - 1.5).max(ry + 1.5))
+        } else {
+            let y = ry + rd * f;
+            (rx + 1.5, y, (rx + rw - 1.5).max(rx + 1.5), y)
+        };
+        let _ = writeln!(
+            svg,
+            "<line x1=\"{x1:.2}\" y1=\"{y1:.2}\" x2=\"{x2:.2}\" y2=\"{y2:.2}\" stroke=\"{stroke}\" stroke-width=\"1\" opacity=\"0.65\"/>"
+        );
     }
 }
 

@@ -46,6 +46,8 @@ export struct PlannerItem {
     ceiling: bool,
     // Horizontal soffit bass trap mounted along a ceiling–wall corner.
     ceiling-soffit: bool,
+    // Treatment piece whose panel type is a diffuser (mean scattering >= 0.30 from 500 Hz to 4 kHz).
+    diffuser: bool,
     // Objects only: temporarily disabled (greyed out; ignored by Auto-place, maps & acoustics).
     disabled: bool,
     // Doors only: standing open (drawn swung into the room) instead of closed.

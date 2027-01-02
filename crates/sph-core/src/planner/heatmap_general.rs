@@ -152,7 +152,7 @@ pub(super) fn heatmap_seat_general(
     let lr = find_lr(&layout.speakers).map(|(li, ri)| (layout.speakers[li].pos, layout.speakers[ri].pos));
     let obstacles = direct_obstacles(room, &layout.objects);
     let obstacles_ref = &obstacles;
-    let refl = ReflectionCache::new(room, layout);
+    let refl = ReflectionCache::new(room, layout).with_speakers(&obstacles, &layout.speakers);
     let refl_ref = &refl;
     let has_sub = n_subs > 0;
     let eq = layout.eq;

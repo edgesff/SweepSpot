@@ -181,6 +181,25 @@ fn a_panel_type_takes_scattering_values_or_an_estimate_from_the_pattern_width() 
     assert_eq!(shown(&c), inches);
     assert!(panel_types::enter_panel_type_scattering(&mut c, id, 3, ""));
     assert_eq!(shown(&c)[3], "");
+    // With 500 Hz and 1 kHz blank, the note still shows the bands that were typed.
+    for b in 0..4 {
+        assert!(panel_types::enter_panel_type_scattering(&mut c, id, b, ""));
+    }
+    assert!(panel_types::enter_panel_type_scattering(&mut c, id, 4, "0.8"));
+    assert!(panel_types::enter_panel_type_scattering(&mut c, id, 5, "0.7"));
+    assert!(detail(&c).contains("Scattering: 0.80 @ 2 kHz · 0.70 @ 4 kHz"), "{}", detail(&c));
+    // Mixing 500 Hz / 1 kHz with other bands keeps every typed band visible.
+    assert!(panel_types::enter_panel_type_scattering(&mut c, id, 0, "0.1"));
+    assert!(panel_types::enter_panel_type_scattering(&mut c, id, 2, "0.4"));
+    assert!(panel_types::enter_panel_type_scattering(&mut c, id, 3, "0.7"));
+    assert!(
+        detail(&c).contains("Scattering: 0.10 @ 125 Hz · 0.40 @ 500 Hz · 0.70 @ 1 kHz · 0.80 @ 2 kHz · 0.70 @ 4 kHz"),
+        "{}",
+        detail(&c)
+    );
+    // PlannerItem flags diffusers separately from absorbers for 2D/3D/Side styling.
+    let items = build_items_with_locks(&c.layout, &c.selection, &HashMap::new());
+    assert!(items[panel].diffuser && !items[object_item(&c.layout, 1)].diffuser);
 }
 
 #[test]

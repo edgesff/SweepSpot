@@ -162,7 +162,7 @@ fn side_heatmap_seat(
     let model_ref = &kernel.model;
     let boundary_ref = &boundary_pow;
     let obstacles_ref = &obstacles;
-    let refl = ReflectionCache::new(room, layout);
+    let refl = ReflectionCache::new(room, layout).with_speakers(&obstacles, &layout.speakers);
     let refl_ref = &refl;
     let target_db_ref = &target_db;
     let grid_ref = &grid;
